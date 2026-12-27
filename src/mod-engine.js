@@ -253,7 +253,8 @@
                 'FocusOverlay',
                 'Simple Tutorial Box',
                 'InputTutorialMenu',
-                'LootBoxRewardMenu'
+                'LootBoxRewardMenu',
+                'Mobile HUD'
             ]);
 
             this.app.root.find(e => {
