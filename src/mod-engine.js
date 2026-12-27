@@ -69,6 +69,7 @@
             ];
             this.camDrag = { down: false, moved: false, startX: 0, startY: 0, lastX: 0, lastY: 0, slot: 0 };
             this._followHooked = false;
+            this._deathTriggerHooked = false;
             this._popupTimer = 0;
         }
 
@@ -110,10 +111,47 @@
             }
 
             this._hookFollowCamera();
+            this._hookDeathTrigger();
             this._bindDrivingCameraControls();
             this._bindKeys();
             this._suppressPopups();
             app.on('update', dt => this._update(dt));
+        }
+
+        // ==================== GOD MODE & BOAT WATER IMMUNITY ====================
+        _hookDeathTrigger() {
+            if (this._deathTriggerHooked) return;
+            const DT = (this.app.scripts && this.app.scripts.get('DeathTrigger'))
+                || (pc.app && pc.app.scripts && pc.app.scripts.get('DeathTrigger'));
+            if (!DT || !DT.prototype || !DT.prototype.onTriggerEnter) return;
+            this._deathTriggerHooked = true;
+
+            const self = this;
+            const origEnter = DT.prototype.onTriggerEnter;
+            DT.prototype.onTriggerEnter = function (otherEntity) {
+                // God Mode saves you from water & ALL death triggers!
+                if (self.hacks.godMode) return;
+                // Also let buoyant boats sail in Fun Park & City water without exploding!
+                if (otherEntity && self.vehicleMap.has(otherEntity)) {
+                    const st = self.vehicleMap.get(otherEntity);
+                    if (st && st.stats && st.stats.totalBuoyancy >= 40) {
+                        const wy = self._getWaterY();
+                        if (otherEntity.getPosition().y > wy - 6.0) return;
+                    }
+                }
+                return origEnter.call(this, otherEntity);
+            };
+        }
+
+        _syncDeathTriggerEntities() {
+            if (!this.app || !this.app.root) return;
+            const disableDeath = !!this.hacks.godMode;
+            const dts = this.app.root.find(e => e.script && e.script.DeathTrigger);
+            for (const dtEnt of dts) {
+                if (dtEnt.collision) {
+                    dtEnt.collision.enabled = !disableDeath;
+                }
+            }
         }
 
         // ==================== FREE 360 ROTATING DRIVING CAMERA ====================
@@ -234,12 +272,19 @@
         }
 
         _getWaterY() {
-            if (this._cachedWaterY !== undefined) return this._cachedWaterY;
+            if (this._cachedWaterEnt && !this._cachedWaterEnt._destroyed && this._cachedWaterEnt.enabled) {
+                return this._cachedWaterEnt.getPosition().y;
+            }
             try {
-                const w = this.app.root.find(e => e.script && e.script.effectSimpleWater);
-                if (w && w.length) {
-                    this._cachedWaterY = w[0].getPosition().y;
-                    return this._cachedWaterY;
+                const ws = this.app.root.find(e => e.enabled && e.script && e.script.effectSimpleWater);
+                if (ws && ws.length) {
+                    // Pick the main ocean/river surface plane (highest valid water plane)
+                    let best = ws[0];
+                    for (const w of ws) {
+                        if (w.getPosition().y > best.getPosition().y && w.getPosition().y < 5) best = w;
+                    }
+                    this._cachedWaterEnt = best;
+                    return best.getPosition().y;
                 }
             } catch (e) {}
             return -14.5;
@@ -489,7 +534,7 @@
             let sleds = 0, sledDrive = 0, sledGlide = 0;
             let wingLift = 0, tailStab = 0, controlAuth = 0;
             let gyro = 0, downforce = 0, gripBonus = 0;
-            let antiGrav = 0, balloonLift = 0, sailPower = 0;
+            let antiGrav = 0, balloonLift = 0, sailPower = 0, totalBuoyancy = 0;
             let ramPower = 0, activeParts = 0, activeStock = 0;
 
             for (const b of st.blocks) {
@@ -507,6 +552,7 @@
                 if (d.antiGrav) antiGrav += d.antiGrav;
                 if (d.balloonLift) balloonLift += d.balloonLift;
                 if (d.sailPower) sailPower += d.sailPower;
+                if (d.buoyancy) totalBuoyancy += d.buoyancy;
                 if (d.ramDamage) ramPower += d.ramDamage;
             }
             for (const sp of st.stockParts) {
@@ -519,7 +565,7 @@
                 sleds, sledDrive, sledGlide: sleds > 0 ? sledGlide / sleds : 0,
                 wingLift, tailStab, controlAuth, gyro, downforce, gripBonus,
                 antiGrav: Math.min(1.35, antiGrav),
-                balloonLift, sailPower, ramPower,
+                balloonLift, sailPower, totalBuoyancy, ramPower,
                 activeParts, activeStock,
                 totalIntact: activeParts + (isAttach ? activeStock : 0)
             };
@@ -826,7 +872,7 @@
             const waterY = this._getWaterY();
             const surface = false;
 
-            // 1. WATER BUOYANCY & HYDROFOILS (Works on Fun Park beach, City canals & Tropical Archipelago!)
+            // 1. WATER BUOYANCY, HYDROFOILS & GOD-MODE WATER DRIVING!
             let submerged = 0, buoyTotal = 0, hydroTotal = 0, wDragFactor = 1.0;
             for (const b of st.blocks) {
                 if (b.broken || !b.vis) continue;
@@ -839,14 +885,33 @@
                     if (b.def.waterDragReduction) wDragFactor *= (1 - b.def.waterDragReduction * 0.45);
                 }
             }
+            // In God Mode, ANY car floats and can drive right on top of the water instead of drowning!
+            if (this.hacks.godMode && pos.y < waterY + 0.9) {
+                submerged = Math.max(submerged, 1);
+                const gDepth = pc.math.clamp(waterY + 0.9 - pos.y, 0, 4.0);
+                buoyTotal = Math.max(buoyTotal, st.stats.mass * 24 * gDepth);
+                wDragFactor = Math.min(wDragFactor, 0.35);
+            }
+            // Void rescue in God Mode if somehow below the entire map
+            if (this.hacks.godMode && pos.y < waterY - 25) {
+                const rescuePos = new pc.Vec3(pos.x, waterY + 3.5, pos.z);
+                const eu = new pc.Vec3(0, st.entity.getEulerAngles().y, 0);
+                st.entity.setPosition(rescuePos);
+                rb.teleport(rescuePos, eu);
+                vel.y = Math.max(vel.y, 12);
+            }
             st.inWater = submerged > 0 || (pos.y < waterY + 0.35 && buoyTotal > 0);
             if (st.inWater && buoyTotal > 0) {
                 const upAcc = (buoyTotal * 0.45 + hydroTotal * 0.6) / st.stats.mass;
-                vel.y += Math.min(48, upAcc) * dt;
+                vel.y += Math.min(52, upAcc) * dt;
                 vel.y *= Math.max(0.76, 1 - 3.6 * dt);
                 const wd = pc.math.clamp(0.7 * wDragFactor, 0.1, 1.2);
                 vel.x *= Math.max(0.82, 1 - wd * dt);
                 vel.z *= Math.max(0.82, 1 - wd * dt);
+                // Allow driving & steering smoothly on water in God Mode!
+                if (this.hacks.godMode && Math.abs(throttle) > 0.05) {
+                    vel.add(forward.clone().mulScalar(throttle * 34 * (this.hacks.speedMult || 1) * dt));
+                }
                 this._uprightAssist(rot, pc.Vec3.UP, angVel, 5.5, dt);
             }
 
@@ -1236,6 +1301,10 @@
         toggleHack(key) {
             this.hacks[key] = !this.hacks[key];
             if (key === 'infStars' || key === 'infWrenches') this._applyCurrencyHacks();
+            if (key === 'godMode') {
+                this._hookDeathTrigger();
+                this._syncDeathTriggerEntities();
+            }
             CC_AUDIO.playClick(this.hacks[key] ? 780 : 480);
             if (window.CC_MOD_UI) CC_MOD_UI.syncHacksButton();
             return this.hacks[key];
@@ -1345,6 +1414,7 @@
             }
 
             if (!this._followHooked) this._hookFollowCamera();
+            if (!this._deathTriggerHooked) this._hookDeathTrigger();
 
             // Periodically suppress original ad promos, focus-pause overlays & tutorial popups!
             this._popupTimer -= dt;
@@ -1352,6 +1422,7 @@
                 this._popupTimer = 0.25;
                 this._suppressPopups();
                 this._applyCurrencyHacks();
+                if (this.hacks.godMode) this._syncDeathTriggerEntities();
             }
 
             // Keyboard driving camera rotation (J/U = orbit left/right, Numpad4/6/8/2 = orbit, C = reset!)

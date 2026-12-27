@@ -296,7 +296,7 @@
                             <span class="hk-pill">${h.infWrenches ? 'ON' : 'OFF'}</span>
                         </button>
                         <button class="hk-card ${h.godMode ? 'on' : ''}" data-hk="godMode">
-                            <div><strong>🛡️ God Mode</strong><small>Indestructible parts &amp; car</small></div>
+                            <div><strong>🛡️ God Mode</strong><small>Invincible in crashes, PvP &amp; water!</small></div>
                             <span class="hk-pill">${h.godMode ? 'ON' : 'OFF'}</span>
                         </button>
                         <button class="hk-card ${h.rapidFire ? 'on' : ''}" data-hk="rapidFire">
