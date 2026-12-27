@@ -1,0 +1,1445 @@
+// Live Mod Engine Bridge for Original Crazy Cars v1.3.2
+// Hooks directly into original PlayCanvas Application, window.Vehicle, CcAccount,
+// CcGameMode, and SceneManager so stock cars, coins, garage & original split-screen
+// ALL keep working while adding:
+//   1. Attach 54 custom parts directly onto any Stock Car
+//   2. Build Brand-New Cars/Planes/Boats/Sleds/UFOs from scratch
+//   3. Speed-scaled non-realistic arcade turning even at 1,500+ km/h
+//   4. All weapons with real Newton's-3rd-law recoil for propulsion
+//   5. Natural Car Destruction toggle & PvP Mode toggle (car keeps running with broken parts!)
+//   6. 5 new maps with real collectable Crazy Cars coins/stars!
+
+(function () {
+    'use strict';
+
+    const ATTACH_SCALE = 0.56;
+
+    class CCModEngine {
+        constructor() {
+            this.app = null;
+            this.initialized = false;
+            this.builderOpen = false;
+            this.savedCameras = [];
+            this.frozenVehicles = [];
+
+            // Mod gameplay toggles
+            this.naturalDestruction = true;
+            this.pvpMode = false;
+            this.pvpScores = [0, 0];
+
+            // Sandbox Hacks!
+            this.hacks = {
+                infStars: false,
+                infWrenches: false,
+                godMode: false,
+                rapidFire: false,
+                flyMode: false,
+                speedMult: 1,       // 1 | 2 | 5 | 10
+                gravityMode: 'normal' // 'normal' | 'moon' | 'zerog'
+            };
+
+            // Player build configs (both Attach-to-Stock & Brand-New Craft saved separately per player!)
+            this.playerConfigs = [
+                {
+                    mode: 'attach', // 'attach' | 'custom'
+                    attachBlocks: JSON.parse(JSON.stringify(CC_PARTS.STOCK_ATTACH_PRESETS[0].blocks)),
+                    customBlocks: JSON.parse(JSON.stringify(CC_PARTS.PRESETS[0].blocks))
+                },
+                {
+                    mode: 'attach',
+                    attachBlocks: JSON.parse(JSON.stringify(CC_PARTS.STOCK_ATTACH_PRESETS[5].blocks)),
+                    customBlocks: JSON.parse(JSON.stringify(CC_PARTS.PRESETS[6].blocks))
+                }
+            ];
+
+            // Tracked live original Vehicle script instances -> mod state
+            this.vehicleMap = new Map(); // pc.Entity -> ModVehicleState
+            this.orderedVehicles = [];   // [p0State, p1State]
+
+            // Combat & Debris
+            this.projectiles = [];
+            this.debris = [];
+            this.effects = [];
+            this.keys = {};
+
+            // Free 360 Driving Camera Orbit state (per viewport: 0 = 1P/Left, 1 = Right Split)
+            this.camOrbit = [
+                { active: false, yaw: 0, pitch: 18, dist: 6.2 },
+                { active: false, yaw: 0, pitch: 18, dist: 6.2 }
+            ];
+            this.camDrag = { down: false, moved: false, startX: 0, startY: 0, lastX: 0, lastY: 0, slot: 0 };
+            this._followHooked = false;
+            this._popupTimer = 0;
+        }
+
+        boot() {
+            const poll = setInterval(() => {
+                const app = pc.Application.getApplication();
+                if (!app || !app.root || !app.systems || !app.systems.rigidbody) return;
+                clearInterval(poll);
+                this._attachToApp(app);
+            }, 150);
+        }
+
+        _attachToApp(app) {
+            if (this.initialized) return;
+            this.initialized = true;
+            this.app = app;
+
+            CC_BUILDER.init(app);
+
+            CC_BUILDER.onBlueprintChanged = (blocks, mode) => {
+                if (window.CC_MOD_UI) CC_MOD_UI.updateBuilderStats(blocks, mode);
+            };
+            CC_BUILDER.onSelectedBlockChanged = blk => {
+                if (window.CC_MOD_UI) CC_MOD_UI.renderPartEditor(blk);
+            };
+
+            if (window.CC_MOD_UI) {
+                CC_MOD_UI.init({
+                    openBuilder: () => this.openBuilder(),
+                    launchFromBuilder: () => this.closeBuilderAndApply(),
+                    switchBuilderMode: m => this.switchBuilderMode(m),
+                    switchBuilderPlayer: idx => this.switchBuilderPlayer(idx),
+                    toggleDestruction: () => this.toggleDestruction(),
+                    togglePvp: () => this.togglePvp(),
+                    toggleSplitScreen: () => this.toggleSplitScreen(),
+                    repairAll: () => this.repairAll(),
+                    resetCamera: () => this.resetDrivingCamera()
+                });
+            }
+
+            this._hookFollowCamera();
+            this._bindDrivingCameraControls();
+            this._bindKeys();
+            this._suppressPopups();
+            app.on('update', dt => this._update(dt));
+        }
+
+        // ==================== FREE 360 ROTATING DRIVING CAMERA ====================
+        _hookFollowCamera() {
+            if (this._followHooked) return;
+            const FC = pc.app && pc.app.scripts ? pc.app.scripts.get('FollowCamera') : null;
+            const scriptType = FC || (this.app.scripts && this.app.scripts.get('FollowCamera'));
+            if (!scriptType || !scriptType.prototype || !scriptType.prototype.updatePose) return;
+            this._followHooked = true;
+
+            const self = this;
+            const origUpdatePose = scriptType.prototype.updatePose;
+            scriptType.prototype.updatePose = function (dt) {
+                const car = this.carEntity;
+                if (!car || self.builderOpen) {
+                    return origUpdatePose.call(this, dt);
+                }
+                // Determine viewport slot (0 = main / left split, 1 = right split)
+                const camComp = this.entity && this.entity.camera;
+                const slot = (camComp && camComp.rect && camComp.rect.x >= 0.45) ? 1 : 0;
+                const orb = self.camOrbit[slot];
+
+                if (!orb || !orb.active) {
+                    return origUpdatePose.call(this, dt);
+                }
+
+                // Compute smooth 360 orbit camera centered on the car!
+                // Base heading follows car's forward (+Z on Default Car), plus player's free yaw & pitch!
+                const carPos = car.getPosition();
+                const carFwd = car.forward.clone().mulScalar(-1);
+                const baseYaw = Math.atan2(-carFwd.x, -carFwd.z) * (180 / Math.PI);
+                const totalYawRad = (baseYaw + orb.yaw) * (Math.PI / 180);
+                const pitchRad = pc.math.clamp(orb.pitch, -12, 78) * (Math.PI / 180);
+                const dist = pc.math.clamp(orb.dist, 3.2, 26);
+
+                // Offset behind & around car
+                const ox = Math.sin(totalYawRad) * Math.cos(pitchRad) * dist;
+                const oy = Math.sin(pitchRad) * dist + 1.5;
+                const oz = Math.cos(totalYawRad) * Math.cos(pitchRad) * dist;
+
+                const desiredPos = new pc.Vec3(carPos.x + ox, carPos.y + oy, carPos.z + oz);
+                const waterY = this._getWaterY();
+                if (desiredPos.y < waterY + 0.8) desiredPos.y = waterY + 0.8;
+
+                const curPos = this.entity.getPosition();
+                curPos.lerp(curPos, desiredPos, Math.min(1, dt * 16));
+                this.entity.setPosition(curPos);
+                this.entity.lookAt(carPos.x, carPos.y + 1.25, carPos.z);
+            };
+        }
+
+        _bindDrivingCameraControls() {
+            const canvas = this.app.graphicsDevice.canvas;
+            if (!canvas) return;
+
+            canvas.addEventListener('contextmenu', e => {
+                if (!this.builderOpen) e.preventDefault();
+            });
+
+            canvas.addEventListener('pointerdown', e => {
+                if (this.builderOpen) return;
+                const rect = canvas.getBoundingClientRect();
+                const is2P = this.orderedVehicles.length >= 2;
+                const slot = (is2P && (e.clientX - rect.left) > rect.width * 0.5) ? 1 : 0;
+                this.camDrag = {
+                    down: true, moved: false,
+                    startX: e.clientX, startY: e.clientY,
+                    lastX: e.clientX, lastY: e.clientY,
+                    slot
+                };
+            });
+
+            window.addEventListener('pointermove', e => {
+                if (this.builderOpen || !this.camDrag.down) return;
+                const dx = e.clientX - this.camDrag.lastX;
+                const dy = e.clientY - this.camDrag.lastY;
+                if (!this.camDrag.moved && Math.hypot(e.clientX - this.camDrag.startX, e.clientY - this.camDrag.startY) > 6) {
+                    this.camDrag.moved = true;
+                }
+                if (this.camDrag.moved) {
+                    const orb = this.camOrbit[this.camDrag.slot];
+                    orb.active = true;
+                    orb.yaw -= dx * 0.42;
+                    orb.pitch = pc.math.clamp(orb.pitch + dy * 0.32, -12, 78);
+                }
+                this.camDrag.lastX = e.clientX;
+                this.camDrag.lastY = e.clientY;
+            });
+
+            window.addEventListener('pointerup', () => {
+                this.camDrag.down = false;
+            });
+
+            // Double-click canvas to snap camera smoothly back behind car!
+            canvas.addEventListener('dblclick', () => {
+                if (!this.builderOpen) this.resetDrivingCamera();
+            });
+
+            // Scroll wheel zooms driving camera!
+            canvas.addEventListener('wheel', e => {
+                if (this.builderOpen) return;
+                const rect = canvas.getBoundingClientRect();
+                const is2P = this.orderedVehicles.length >= 2;
+                const slot = (is2P && (e.clientX - rect.left) > rect.width * 0.5) ? 1 : 0;
+                const orb = this.camOrbit[slot];
+                orb.active = true;
+                orb.dist = pc.math.clamp(orb.dist + e.deltaY * 0.008, 3.2, 26);
+            }, { passive: true });
+        }
+
+        resetDrivingCamera() {
+            for (const o of this.camOrbit) {
+                o.active = false;
+                o.yaw = 0;
+                o.pitch = 18;
+                o.dist = 6.2;
+            }
+        }
+
+        _getWaterY() {
+            if (this._cachedWaterY !== undefined) return this._cachedWaterY;
+            try {
+                const w = this.app.root.find(e => e.script && e.script.effectSimpleWater);
+                if (w && w.length) {
+                    this._cachedWaterY = w[0].getPosition().y;
+                    return this._cachedWaterY;
+                }
+            } catch (e) {}
+            return -14.5;
+        }
+
+        // ==================== AUTO-HIDE ALL ANNOYING POPUPS ====================
+        _suppressPopups() {
+            if (!this.app || !this.app.root) return;
+            const alwaysHideNames = new Set([
+                'Rewarded ad display',
+                'FocusOverlay',
+                'Simple Tutorial Box',
+                'InputTutorialMenu',
+                'LootBoxRewardMenu'
+            ]);
+
+            this.app.root.find(e => {
+                if (!e || !e.enabled) return false;
+                if (alwaysHideNames.has(e.name)) {
+                    e.enabled = false;
+                }
+                return false;
+            });
+        }
+
+        // ==================== DISCOVER & INSTRUMENT LIVE ORIGINAL VEHICLES ====================
+        _syncLiveVehicles() {
+            const found = this.app.root.findByTag('playerCar');
+            const aliveFound = new Set();
+
+            // First identify strictly ALIVE player cars (original game keeps dead exploding cars around for 3s!)
+            const candidates = [];
+            for (let i = 0; i < found.length; i++) {
+                const ent = found[i];
+                if (!ent || ent._destroyed || !ent.enabled || !ent.rigidbody) continue;
+                const vehScript = ent.script && (ent.script.vehicle || ent.script.get('vehicle'));
+                if (!vehScript) continue;
+                // Original Vehicle sets isAlive = false immediately on kill/respawn!
+                if (vehScript.isAlive === false) continue;
+                aliveFound.add(ent);
+                candidates.push({ ent, vehScript });
+            }
+
+            // Immediately detach & release any destroyed OR dead/exploding vehicles so P1/P2 slots stay clean!
+            for (const [ent, st] of this.vehicleMap.entries()) {
+                if (!ent || ent._destroyed || !aliveFound.has(ent)) {
+                    // If the vehicle just died/exploded, scatter its attached mod parts cleanly and free its slot!
+                    if (st.attachRoot && !st.attachRoot._destroyed) {
+                        st.attachRoot.destroy();
+                    }
+                    this.vehicleMap.delete(ent);
+                }
+            }
+
+            // Register newly spawned ALIVE original playerCars (works for 1P, 2P Split-Screen & respawns!)
+            candidates.forEach(({ ent, vehScript }, idx) => {
+                let st = this.vehicleMap.get(ent);
+                if (!st) {
+                    const playerIndex = this._assignPlayerIndex(vehScript, idx);
+                    st = this._createVehicleState(ent, vehScript, playerIndex);
+                    this.vehicleMap.set(ent, st);
+                    this._applyConfigToVehicle(st);
+                } else {
+                    // Keep playerIndex synced with authoritative localId once replicated
+                    const authId = this._getAuthoritativePlayerIndex(vehScript);
+                    if (authId !== null && st.playerIndex !== authId) {
+                        st.playerIndex = authId;
+                        this._applyConfigToVehicle(st);
+                    }
+                    // If player switched stock car body in original Garage, refresh stock visibility & parts!
+                    if (st.lastBodyRef !== vehScript._body) {
+                        st.lastBodyRef = vehScript._body;
+                        this._syncStockVisibilityAndParts(st);
+                    }
+                }
+            });
+
+            this.orderedVehicles = [...this.vehicleMap.values()].sort((a, b) => a.playerIndex - b.playerIndex);
+            if (window.CC_MOD_UI) CC_MOD_UI.syncSplitState(this.orderedVehicles.length >= 2);
+        }
+
+        _getAuthoritativePlayerIndex(vehScript) {
+            try {
+                const ps = vehScript && (vehScript.playerState || (vehScript._playerState && vehScript._playerState.value));
+                if (ps && typeof ps.localId === 'number' && ps.localId >= 0 && ps.localId <= 1) {
+                    return ps.localId;
+                }
+            } catch (e) {}
+            return null;
+        }
+
+        _assignPlayerIndex(vehScript, fallbackIdx) {
+            const auth = this._getAuthoritativePlayerIndex(vehScript);
+            if (auth !== null) return auth;
+            const used = new Set([...this.vehicleMap.values()].map(s => s.playerIndex));
+            if (!used.has(0)) return 0;
+            if (!used.has(1)) return 1;
+            return fallbackIdx % 2;
+        }
+
+        _createVehicleState(ent, vehScript, playerIndex) {
+            // Uncap original Crazy Cars speedLimits so cars can go RIDICULOUSLY fast (1500+ km/h!)
+            if (vehScript.speedLimits) {
+                vehScript.speedLimits.x = -350;
+                vehScript.speedLimits.y = 2600;
+            }
+            // Enable Ammo CCD so 1500 km/h rides never tunnel through maps!
+            try {
+                const body = ent.rigidbody.body;
+                if (body) {
+                    body.setActivationState(pc.RIGIDBODY_DISABLE_DEACTIVATION);
+                    body.setCcdMotionThreshold(0.5);
+                    body.setCcdSweptSphereRadius(0.65);
+                }
+            } catch (e) {}
+
+            // Create attachment root rotated 180 deg Y (original Default Car faces +Z, our builder parts face -Z!)
+            const attachRoot = new pc.Entity('CCModAttachRoot');
+            attachRoot.setLocalEulerAngles(0, 180, 0);
+            attachRoot.setLocalScale(ATTACH_SCALE, ATTACH_SCALE, ATTACH_SCALE);
+            attachRoot.setLocalPosition(0, 0.42, 0);
+            ent.addChild(attachRoot);
+
+            const st = {
+                playerIndex,
+                entity: ent,
+                veh: vehScript,
+                attachRoot,
+                lastBodyRef: vehScript._body,
+                blocks: [],       // active attached/custom parts
+                stockParts: [],   // original stock car detachable cosmetic parts (spoilers, bumpers, etc.)
+                stats: {},
+                prevVel: new pc.Vec3(),
+                damageCooldown: 0.8,
+                jumpCooldown: 0,
+                steerSmoothed: 0,
+                inWater: false,
+                boostActive: false,
+                fireActive: false,
+                koCooldown: 0,
+                initialCount: 1
+            };
+
+            // Bind contact listener for Natural Destruction & PvP ramming!
+            if (ent.collision) {
+                ent.collision.on('contact', result => this._onVehicleContact(st, result));
+            }
+            return st;
+        }
+
+        _syncStockVisibilityAndParts(st) {
+            const cfg = this.playerConfigs[st.playerIndex];
+            const isCustom = cfg.mode === 'custom';
+
+            // Hide/show original stock car visual body & wheels cleanly by entity name!
+            const bodyRoot = st.entity.findByName('Body root') || st.veh._bodyRoot;
+            if (bodyRoot) bodyRoot.enabled = !isCustom;
+            const wheelsNode = st.entity.findByName('Wheels');
+            if (wheelsNode) wheelsNode.enabled = !isCustom;
+            // Also toggle any render components under Body root directly in case original script re-enables parent
+            if (bodyRoot) {
+                const rcs = bodyRoot.findComponents('render');
+                for (const rc of rcs) rc.enabled = !isCustom;
+            }
+
+            // Collect detachable stock cosmetic parts for Natural Destruction / PvP on stock cars!
+            st.stockParts = [];
+            if (!isCustom && st.veh._body && Array.isArray(st.veh._body.parts)) {
+                for (const p of st.veh._body.parts) {
+                    if (p && p.entity && !p.entity._destroyed) {
+                        p.entity.enabled = true;
+                        st.stockParts.push({
+                            entity: p.entity,
+                            hp: 85,
+                            maxHp: 85,
+                            broken: false
+                        });
+                    }
+                }
+            }
+        }
+
+        _applyConfigToVehicle(st) {
+            if (!st || !st.entity || st.entity._destroyed) return;
+            const cfg = this.playerConfigs[st.playerIndex];
+            const activeList = cfg.mode === 'custom' ? cfg.customBlocks : cfg.attachBlocks;
+
+            // Clear old mounted part meshes
+            while (st.attachRoot.children.length) {
+                st.attachRoot.children[0].destroy();
+            }
+            st.blocks = [];
+
+            // Center offset for Brand-New Custom Craft so it sits nicely over the vehicle root
+            let cx = 0, minY = 0, cz = 0;
+            if (cfg.mode === 'custom' && activeList.length) {
+                minY = 999;
+                for (const b of activeList) {
+                    cx += b.x; cz += b.z;
+                    if (b.y < minY) minY = b.y;
+                }
+                cx /= activeList.length;
+                cz /= activeList.length;
+            }
+
+            for (let i = 0; i < activeList.length; i++) {
+                const raw = activeList[i];
+                const baseDef = CC_PARTS.PARTS[raw.id] || CC_PARTS.PARTS.chassis_block;
+                // Merge per-part custom edited properties (power, recoil, fireRate, lift, buoyancy, hp, mass, etc.!)
+                const effDef = raw.props ? Object.assign({}, baseDef, raw.props) : baseDef;
+                const vis = CC_PARTS.buildPartVisual(raw.id, raw.color || baseDef.defaultColor, false);
+                const lx = raw.x - cx;
+                const ly = cfg.mode === 'custom' ? (raw.y - minY) : raw.y;
+                const lz = raw.z - cz;
+                const rot = raw.rot ? raw.rot.slice() : [0, 0, 0];
+                vis.setLocalPosition(lx, ly, lz);
+                vis.setLocalEulerAngles(rot[0], rot[1], rot[2]);
+                st.attachRoot.addChild(vis);
+
+                st.blocks.push({
+                    uid: i,
+                    id: raw.id,
+                    color: raw.color || baseDef.defaultColor,
+                    def: effDef,
+                    lx, ly, lz,
+                    rot,
+                    hp: effDef.hp || 90,
+                    maxHp: effDef.hp || 90,
+                    vis,
+                    fireTimer: Math.random() * 0.1,
+                    broken: false
+                });
+            }
+
+            this._syncStockVisibilityAndParts(st);
+            st.initialCount = Math.max(1, st.blocks.length + (cfg.mode === 'attach' ? Math.max(1, st.stockParts.length) : 0));
+            this._recalcStats(st);
+            st.damageCooldown = 0.6;
+        }
+
+        _recalcStats(st) {
+            const cfg = this.playerConfigs[st.playerIndex];
+            const isAttach = cfg.mode === 'attach';
+            let mass = isAttach ? 12 : 0;
+            let wheels = isAttach ? 4 : 0, extraWheelPower = 0, extraWheelGrip = 0;
+            let sleds = 0, sledDrive = 0, sledGlide = 0;
+            let wingLift = 0, tailStab = 0, controlAuth = 0;
+            let gyro = 0, downforce = 0, gripBonus = 0;
+            let antiGrav = 0, balloonLift = 0, sailPower = 0;
+            let ramPower = 0, activeParts = 0, activeStock = 0;
+
+            for (const b of st.blocks) {
+                if (b.broken) continue;
+                activeParts++;
+                const d = b.def;
+                mass += d.mass || 1;
+                if (d.wheel) { wheels++; extraWheelPower += (d.wheelPower || 40); extraWheelGrip += (d.wheelGrip || 1.0); }
+                if (d.sled) { sleds++; sledDrive += d.sledDrive || 22; sledGlide += d.sledGlide || 1.2; }
+                if (d.wing) { wingLift += d.wingLift || 2.0; controlAuth += d.controlAuthority || 0.6; }
+                if (d.tailFin) tailStab += d.yawStability || 1.4;
+                if (d.gyroPower) gyro += d.gyroPower;
+                if (d.downforce) downforce += d.downforce;
+                if (d.gripBonus) gripBonus += d.gripBonus;
+                if (d.antiGrav) antiGrav += d.antiGrav;
+                if (d.balloonLift) balloonLift += d.balloonLift;
+                if (d.sailPower) sailPower += d.sailPower;
+                if (d.ramDamage) ramPower += d.ramDamage;
+            }
+            for (const sp of st.stockParts) {
+                if (!sp.broken) activeStock++;
+            }
+
+            st.stats = {
+                mass: Math.max(4, mass),
+                wheels, extraWheelPower, extraWheelGrip,
+                sleds, sledDrive, sledGlide: sleds > 0 ? sledGlide / sleds : 0,
+                wingLift, tailStab, controlAuth, gyro, downforce, gripBonus,
+                antiGrav: Math.min(1.35, antiGrav),
+                balloonLift, sailPower, ramPower,
+                activeParts, activeStock,
+                totalIntact: activeParts + (isAttach ? activeStock : 0)
+            };
+        }
+
+        // ==================== NATURAL DESTRUCTION & PVP DAMAGE ====================
+        _onVehicleContact(st, result) {
+            if (this.builderOpen || st.damageCooldown > 0 || !st.veh || st.veh.isAlive === false) return;
+            const other = result.other;
+            if (!other) return;
+
+            const otherSt = this.vehicleMap.get(other);
+            const myVel = st.entity.rigidbody.linearVelocity;
+            const otherVel = other.rigidbody ? other.rigidbody.linearVelocity : pc.Vec3.ZERO;
+            const relSpeed = myVel.clone().sub(otherVel).length();
+            const pt = (result.contacts && result.contacts[0]) ? result.contacts[0].point : st.entity.getPosition();
+
+            // PvP Ramming Damage!
+            if (otherSt && this.pvpMode && relSpeed > 12) {
+                const dmg = relSpeed * 1.6 + (st.stats.ramPower || 0);
+                this._applyDamage(otherSt, pt, dmg, st, true);
+            }
+
+            // Natural Destruction on Hard Crash!
+            if (this.naturalDestruction && relSpeed > 23) {
+                const normal = (result.contacts && result.contacts[0]) ? result.contacts[0].normal : pc.Vec3.UP;
+                const slam = Math.abs(myVel.clone().sub(otherVel).dot(normal));
+                if (slam > 20) {
+                    this._applyDamage(st, pt, (slam - 18) * 3.6, otherSt || null, false);
+                }
+            }
+        }
+
+        _applyDamage(st, worldPt, damage, attackerSt, isPvp) {
+            if (this.hacks.godMode) return;
+            if (!st || !st.entity || st.entity._destroyed || !st.veh || st.veh.isAlive === false || damage < 8) return;
+            let brokeAny = false;
+
+            // 1. Damage closest attached/custom blocks!
+            const liveBlocks = st.blocks.filter(b => !b.broken && (!b.def.isCore || isPvp));
+            if (liveBlocks.length) {
+                liveBlocks.sort((a, b) => a.vis.getPosition().distance(worldPt) - b.vis.getPosition().distance(worldPt));
+                const maxHits = damage > 70 ? 3 : (damage > 35 ? 2 : 1);
+                for (let i = 0; i < Math.min(maxHits, liveBlocks.length); i++) {
+                    const blk = liveBlocks[i];
+                    const dist = blk.vis.getPosition().distance(worldPt);
+                    if (dist > 4.5 && i > 0) break;
+                    const resist = (!isPvp && blk.def.ramDamage) ? 0.25 : 1.0;
+                    blk.hp -= (damage / (1 + dist * 0.4)) * resist;
+                    if (blk.hp <= 0) {
+                        this._breakAttachedBlock(st, blk, worldPt, attackerSt);
+                        brokeAny = true;
+                    }
+                }
+            }
+
+            // 2. Also break original stock car cosmetic parts (spoilers, bumpers, exhausts, engines!) so even stock cars break apart while running!
+            const liveStock = st.stockParts.filter(p => !p.broken);
+            if (liveStock.length && (!liveBlocks.length || damage > 45)) {
+                liveStock.sort((a, b) => a.entity.getPosition().distance(worldPt) - b.entity.getPosition().distance(worldPt));
+                const sp = liveStock[0];
+                sp.hp -= damage;
+                if (sp.hp <= 0) {
+                    sp.broken = true;
+                    const wp = sp.entity.getPosition().clone();
+                    const wr = sp.entity.getRotation().clone();
+                    sp.entity.enabled = false;
+                    this._spawnStockDebris(wp, wr, st.entity.rigidbody.linearVelocity, worldPt);
+                    brokeAny = true;
+                }
+            }
+
+            if (brokeAny) {
+                st.damageCooldown = 0.22;
+                this._recalcStats(st);
+                // Check PvP KO!
+                if (isPvp && attackerSt && attackerSt !== st && st.koCooldown <= 0) {
+                    const cfg = this.playerConfigs[st.playerIndex];
+                    const coreBroken = cfg.mode === 'custom' && st.blocks.some(b => b.def.isCore && b.broken);
+                    const ratio = st.stats.totalIntact / Math.max(1, st.initialCount);
+                    if (coreBroken || (st.initialCount >= 3 && ratio <= 0.2)) {
+                        st.koCooldown = 3.0;
+                        this.pvpScores[attackerSt.playerIndex]++;
+                        this.spawnEffect(st.entity.getPosition(), '#ff5252', 1.2, 8.5, 0.5);
+                        CC_AUDIO.playExplosion(1.5);
+                        if (window.CC_MOD_UI) {
+                            CC_MOD_UI.showBanner(`💥 P${attackerSt.playerIndex + 1} KO'D P${st.playerIndex + 1}!`, 2.5);
+                            CC_MOD_UI.syncToggles();
+                        }
+                        setTimeout(() => this._repairVehicle(st), 2200);
+                    }
+                }
+            }
+        }
+
+        _breakAttachedBlock(st, blk, blastOrigin, attackerSt) {
+            if (blk.broken) return;
+            blk.broken = true;
+            const wp = blk.vis.getPosition().clone();
+            const wr = blk.vis.getRotation().clone();
+            const vel = st.entity.rigidbody ? st.entity.rigidbody.linearVelocity.clone() : new pc.Vec3();
+            blk.vis.enabled = false;
+
+            // Spawn flying physical debris piece!
+            this._spawnBlockDebris(blk.id, blk.color, wp, wr, vel, blastOrigin);
+            this.spawnEffect(wp, '#ff9f43', 0.35, 1.6, 0.24);
+            CC_AUDIO.playBreakPart();
+
+            // Volatile TNT chain blast!
+            if (blk.def.explosive) {
+                this.explodeAt(wp, 8.0, 95, attackerSt || st, '#ff3838');
+            }
+        }
+
+        _spawnBlockDebris(partId, color, pos, rot, initVel, blastOrigin) {
+            while (this.debris.length > 42) {
+                const old = this.debris.shift();
+                if (old.entity && !old.entity._destroyed) old.entity.destroy();
+            }
+            const e = new pc.Entity('ModDebris_' + partId);
+            e.setPosition(pos);
+            e.setRotation(rot);
+            const vis = CC_PARTS.buildPartVisual(partId, color, false);
+            vis.setLocalScale(ATTACH_SCALE, ATTACH_SCALE, ATTACH_SCALE);
+            e.addChild(vis);
+            e.addComponent('collision', { type: 'box', halfExtents: new pc.Vec3(0.28, 0.28, 0.28) });
+            e.addComponent('rigidbody', { type: 'dynamic', mass: 2, friction: 0.45, restitution: 0.55 });
+            this.app.root.addChild(e);
+            const kick = blastOrigin ? pos.clone().sub(blastOrigin).normalize().mulScalar(12) : new pc.Vec3(0, 6, 0);
+            const v = initVel.clone().add(kick);
+            v.x += (Math.random() - 0.5) * 10; v.y += 4 + Math.random() * 7; v.z += (Math.random() - 0.5) * 10;
+            e.rigidbody.linearVelocity = v;
+            e.rigidbody.angularVelocity = new pc.Vec3((Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14);
+            this.debris.push({ entity: e, life: 8.5 });
+        }
+
+        _spawnStockDebris(pos, rot, initVel, blastOrigin) {
+            this._spawnBlockDebris('chassis_block', '#ff7b29', pos, rot, initVel, blastOrigin);
+            this.spawnEffect(pos, '#ff9f43', 0.35, 1.5, 0.22);
+            CC_AUDIO.playBreakPart();
+        }
+
+        _repairVehicle(st) {
+            if (!st || !st.entity || st.entity._destroyed || st.veh.isAlive === false) return;
+            this._applyConfigToVehicle(st);
+            const p = st.entity.getPosition().clone();
+            const yaw = st.entity.getEulerAngles().y;
+            p.y += 1.5;
+            const euler = new pc.Vec3(0, yaw, 0);
+            st.entity.setPosition(p);
+            st.entity.setEulerAngles(euler);
+            st.entity.rigidbody.teleport(p, euler);
+            st.entity.rigidbody.linearVelocity = new pc.Vec3(0, 0, 0);
+            st.entity.rigidbody.angularVelocity = new pc.Vec3(0, 0, 0);
+            try {
+                if (st.veh && st.veh.ammoVehicle && st.veh.ammoVehicle.resetSuspension) {
+                    st.veh.ammoVehicle.resetSuspension();
+                }
+            } catch (e) {}
+            st.prevVel.set(0, 0, 0);
+            st.damageCooldown = 1.2;
+            CC_AUDIO.playClick(740);
+            const c = document.getElementById('application-canvas');
+            if (c) c.focus();
+        }
+
+        repairAll() {
+            for (const st of this.orderedVehicles) this._repairVehicle(st);
+        }
+
+        // ==================== WEAPONS, RECOIL & EXPLOSIONS ====================
+        spawnEffect(pos, color, startScale, endScale, duration = 0.32) {
+            const e = new pc.Entity('ModFX');
+            e.setPosition(pos);
+            e.addComponent('render', { type: 'sphere', castShadows: false, receiveShadows: false });
+            const mat = CC_PARTS.getMat(color, { emissive: color, emissiveIntensity: 2.6, opacity: 0.85 });
+            e.render.meshInstances.forEach(mi => { mi.material = mat; });
+            e.setLocalScale(startScale, startScale, startScale);
+            this.app.root.addChild(e);
+            this.effects.push({ entity: e, t: 0, duration, startScale, endScale });
+        }
+
+        _spawnProjectile(ownerSt, def, origin, dir) {
+            const e = new pc.Entity('ModProj_' + def.id);
+            e.setPosition(origin);
+            const s = (def.projScale || 0.35) * 0.85;
+            e.addComponent('render', { type: def.isBeam ? 'box' : 'sphere', castShadows: false, receiveShadows: false });
+            const col = def.isConfetti
+                ? CC_PARTS.PAINT_PALETTE[Math.floor(Math.random() * CC_PARTS.PAINT_PALETTE.length)]
+                : (def.projColor || '#ff9f43');
+            const mat = CC_PARTS.getMat(col, { emissive: col, emissiveIntensity: 2.8 });
+            e.render.meshInstances.forEach(mi => { mi.material = mat; });
+            if (def.isBeam) {
+                e.setLocalScale(s * 0.7, s * 0.7, s * 9);
+                e.lookAt(origin.clone().add(dir));
+            } else {
+                e.setLocalScale(s, s, s);
+            }
+            this.app.root.addChild(e);
+
+            if (def.isConfetti) {
+                for (let i = 0; i < 4; i++) {
+                    const c = CC_PARTS.PAINT_PALETTE[Math.floor(Math.random() * CC_PARTS.PAINT_PALETTE.length)];
+                    this.spawnEffect(origin.clone().add(new pc.Vec3((Math.random() - 0.5) * 1.2, (Math.random() - 0.5) * 1.2, (Math.random() - 0.5) * 1.2)), c, 0.3, 1.1, 0.35);
+                }
+            }
+
+            const vel = dir.clone().mulScalar(def.projSpeed || 145);
+            if (ownerSt && ownerSt.entity && ownerSt.entity.rigidbody) {
+                vel.add(ownerSt.entity.rigidbody.linearVelocity.clone().mulScalar(0.55));
+            }
+            this.projectiles.push({ entity: e, owner: ownerSt, def, pos: origin.clone(), vel, life: 3.0, color: col });
+        }
+
+        explodeAt(pos, radius, damage, ownerSt, color = '#ff6b35') {
+            this.spawnEffect(pos, color, Math.max(0.6, radius * 0.25), Math.max(1.8, radius * 1.15), 0.34);
+            if (radius >= 2.2) CC_AUDIO.playExplosion(Math.min(1.5, radius / 4));
+
+            // Damage rival player vehicles if PvP Mode is ON (+ fun knockback!)
+            for (const st of this.orderedVehicles) {
+                if (!st || st === ownerSt || !st.entity || st.entity._destroyed) continue;
+                const center = st.entity.getPosition();
+                const dist = center.distance(pos);
+                const effR = radius + 3.0;
+                if (dist > effR + 6) continue;
+                const pushDir = center.clone().sub(pos);
+                if (pushDir.lengthSq() < 0.01) pushDir.set(0, 1, 0); else pushDir.normalize();
+                pushDir.y += 0.35;
+                const v = st.entity.rigidbody.linearVelocity.clone();
+                v.add(pushDir.mulScalar(Math.max(5, (1 - dist / (effR + 6)) * (damage * 0.25 + 10))));
+                st.entity.rigidbody.linearVelocity = v;
+
+                if (this.pvpMode && dist <= effR) {
+                    this._applyDamage(st, pos, damage, ownerSt, true);
+                }
+            }
+        }
+
+        // ==================== MAIN PHYSICS & PROPULSION UPDATE PER LIVE VEHICLE ====================
+        _updateVehicleMod(st, dt) {
+            if (!st || !st.entity || st.entity._destroyed || !st.entity.rigidbody || st.veh.isAlive === false) return;
+            if (st.damageCooldown > 0) st.damageCooldown -= dt;
+            if (st.jumpCooldown > 0) st.jumpCooldown -= dt;
+            if (st.koCooldown > 0) st.koCooldown -= dt;
+
+            const rb = st.entity.rigidbody;
+            const pos = st.entity.getPosition();
+            const rot = st.entity.getRotation();
+            // Original Default Car forward is +Z (`entity.forward.clone().mulScalar(-1)`!)
+            const forward = st.entity.forward.clone().mulScalar(-1);
+            const right = st.entity.right.clone().mulScalar(-1);
+            const up = st.entity.up.clone();
+            const vel = rb.linearVelocity.clone();
+            const angVel = rb.angularVelocity.clone();
+
+            // Velocity-drop natural crash backup
+            const dv = vel.clone().sub(st.prevVel).length();
+            if (this.naturalDestruction && st.damageCooldown <= 0 && dv > 35) {
+                this._applyDamage(st, pos.clone().add(st.prevVel.clone().normalize().mulScalar(1.6)), (dv - 28) * 3.0, null, false);
+            }
+            st.prevVel.copy(vel);
+
+            // Keep stock car hidden continuously in Custom Craft mode even if original garage script refreshes parts
+            const cfg = this.playerConfigs[st.playerIndex];
+            if (cfg.mode === 'custom') {
+                const br = st.entity.findByName('Body root');
+                if (br && br.enabled) br.enabled = false;
+                const wh = st.entity.findByName('Wheels');
+                if (wh && wh.enabled) wh.enabled = false;
+            }
+
+            // Ensure speedLimits remain uncapped!
+            if (st.veh.speedLimits && st.veh.speedLimits.y < 2000) {
+                st.veh.speedLimits.x = -350;
+                st.veh.speedLimits.y = 2600;
+            }
+
+            // Read player inputs (non-conflicting with original Crazy Cars!)
+            const k = this.keys;
+            const is2P = this.orderedVehicles.length >= 2;
+            let throttle = 0, steer = 0, boost = false, fire = false, pitch = 0, jump = false, special = false;
+            if (st.playerIndex === 0) {
+                throttle = (k['KeyW'] || (!is2P && k['ArrowUp']) ? 1 : 0) - (k['KeyS'] || (!is2P && k['ArrowDown']) ? 1 : 0);
+                steer = (k['KeyD'] || (!is2P && k['ArrowRight']) ? 1 : 0) - (k['KeyA'] || (!is2P && k['ArrowLeft']) ? 1 : 0);
+                boost = !!(k['ShiftLeft'] || (!is2P && k['ShiftRight']));
+                fire = !!(k['KeyF'] || (!is2P && k['KeyM']));
+                pitch = (k['KeyE'] ? 1 : 0) - (k['KeyQ'] ? 1 : 0);
+                jump = !!k['Space'];
+                special = !!k['KeyG'];
+            } else {
+                throttle = (k['ArrowUp'] ? 1 : 0) - (k['ArrowDown'] ? 1 : 0);
+                steer = (k['ArrowRight'] ? 1 : 0) - (k['ArrowLeft'] ? 1 : 0);
+                boost = !!(k['ShiftRight'] || k['Slash']);
+                fire = !!(k['KeyM'] || k['Period'] || k['ControlRight']);
+                pitch = (k['KeyI'] || k['BracketRight'] ? 1 : 0) - (k['KeyK'] || k['BracketLeft'] ? 1 : 0);
+                jump = !!k['Comma'];
+                special = !!k['KeyL'];
+            }
+            st.steerSmoothed = pc.math.lerp(st.steerSmoothed, steer, Math.min(1, dt * 14));
+
+            const forwardSpeed = vel.dot(forward);
+            const horizSpeed = Math.hypot(vel.x, vel.z);
+            const isGrounded = !!st.veh.isGrounded;
+            const waterY = this._getWaterY();
+            const surface = false;
+
+            // 1. WATER BUOYANCY & HYDROFOILS (Works on Fun Park beach, City canals & Tropical Archipelago!)
+            let submerged = 0, buoyTotal = 0, hydroTotal = 0, wDragFactor = 1.0;
+            for (const b of st.blocks) {
+                if (b.broken || !b.vis) continue;
+                const bp = b.vis.getPosition();
+                if (bp.y < waterY + 0.5) {
+                    submerged++;
+                    const depth = pc.math.clamp(waterY + 0.5 - bp.y, 0, 3.0);
+                    buoyTotal += (b.def.buoyancy || 8) * depth;
+                    if (b.def.hydrofoilLift) hydroTotal += b.def.hydrofoilLift * Math.max(0, forwardSpeed);
+                    if (b.def.waterDragReduction) wDragFactor *= (1 - b.def.waterDragReduction * 0.45);
+                }
+            }
+            st.inWater = submerged > 0 || (pos.y < waterY + 0.35 && buoyTotal > 0);
+            if (st.inWater && buoyTotal > 0) {
+                const upAcc = (buoyTotal * 0.45 + hydroTotal * 0.6) / st.stats.mass;
+                vel.y += Math.min(48, upAcc) * dt;
+                vel.y *= Math.max(0.76, 1 - 3.6 * dt);
+                const wd = pc.math.clamp(0.7 * wDragFactor, 0.1, 1.2);
+                vel.x *= Math.max(0.82, 1 - wd * dt);
+                vel.z *= Math.max(0.82, 1 - wd * dt);
+                this._uprightAssist(rot, pc.Vec3.UP, angVel, 5.5, dt);
+            }
+
+            // 2. ANTI-GRAVITY CORES & BALLOONS!
+            if (st.stats.antiGrav > 0 || st.stats.balloonLift > 0) {
+                vel.y += (st.stats.antiGrav * 9.81 + (st.stats.balloonLift * 0.55) / st.stats.mass) * dt;
+                if (st.stats.antiGrav >= 0.4) {
+                    vel.y *= Math.max(0.84, 1 - 1.3 * dt);
+                    vel.y += pitch * 24 * dt;
+                }
+            }
+
+            // 3. NON-REALISTIC SPEED-SCALED ARCADE TURNING & HIGH-SPEED DOWNFORCE!
+            // Uses clean angular velocity + velocity-heading alignment (NEVER calls rb.teleport per-frame,
+            // so original btRaycastVehicle wheels & suspension stay 100% buttery smooth even at 1500+ km/h!)
+            if ((isGrounded || st.inWater) && Math.abs(st.steerSmoothed) > 0.02 && horizSpeed > 18) {
+                const highSpeedFactor = Math.pow(Math.min(horizSpeed, 450) / 30, 0.62);
+                const rev = forwardSpeed < -1.5 ? -1 : 1;
+                const targetYawRate = -st.steerSmoothed * 2.1 * highSpeedFactor * rev;
+                angVel.y = pc.math.lerp(angVel.y, targetYawRate, Math.min(1, 14 * dt));
+
+                // Arcade velocity-heading alignment (zero realistic high-speed understeer or spinout!)
+                const curFwd = forward.clone();
+                curFwd.y = 0;
+                if (curFwd.lengthSq() > 0.001) curFwd.normalize();
+                const grip = st.stats.sleds > 0 && surface === 'ice' ? 2.4 : (7.0 + st.stats.gripBonus * 5.0);
+                const blend = Math.min(1, grip * dt);
+                vel.x = pc.math.lerp(vel.x, curFwd.x * horizSpeed * rev, blend);
+                vel.z = pc.math.lerp(vel.z, curFwd.z * horizSpeed * rev, blend);
+            }
+            if (isGrounded && horizSpeed > 25) {
+                // Extra arcade downforce at rocket speeds so cars hug ramps & loops!
+                const df = (0.12 + st.stats.downforce * 0.14) * horizSpeed;
+                vel.add(up.clone().mulScalar(-Math.min(50, df) * dt));
+            }
+
+            // Extra custom Wheel Power bonus when player added/edited wheels!
+            if (isGrounded && st.stats.extraWheelPower > 0 && Math.abs(throttle) > 0.05) {
+                vel.add(forward.clone().mulScalar(throttle * (st.stats.extraWheelPower * 0.45) / Math.pow(st.stats.mass, 0.48) * dt));
+            }
+
+            // Sleds & Snow/Ice Glide Bonus!
+            if (st.stats.sleds > 0 && isGrounded) {
+                const snowMult = surface === 'ice' ? 1.9 : (surface === 'snow' ? 1.5 : 1.0);
+                if (Math.abs(throttle) > 0.05) {
+                    vel.add(forward.clone().mulScalar(throttle * (st.stats.sledDrive * 0.9 * snowMult) / Math.pow(st.stats.mass, 0.45) * dt));
+                }
+            }
+
+            // 4. AERODYNAMICS: WINGS, PITCH/BANK & SAILS!
+            if (st.stats.wingLift > 0) {
+                const fwdSpd = Math.max(0, forwardSpeed);
+                const liftAcc = (st.stats.wingLift * fwdSpd * 0.36) / Math.pow(st.stats.mass, 0.5);
+                vel.add(up.clone().mulScalar(Math.min(44, liftAcc) * dt));
+                if (!isGrounded && fwdSpd > 14) {
+                    const aligned = forward.clone().mulScalar(vel.length());
+                    vel.lerp(vel, aligned, Math.min(1, (1.1 + st.stats.tailStab * 0.45) * dt));
+                }
+            }
+            if (!isGrounded && !st.inWater && (st.stats.wingLift > 0 || st.stats.antiGrav > 0.25 || st.stats.gyro > 0)) {
+                const pitchIn = pitch + (st.stats.wingLift >= 2 && jump ? 0.6 : 0);
+                if (Math.abs(pitchIn) > 0.02) angVel.add(right.clone().mulScalar(pitchIn * (2.6 + st.stats.controlAuth * 0.5) * 4.0 * dt));
+                if (Math.abs(st.steerSmoothed) > 0.02) {
+                    angVel.add(up.clone().mulScalar(-st.steerSmoothed * 2.2 * 3.8 * dt));
+                    angVel.add(forward.clone().mulScalar(-st.steerSmoothed * 1.8 * dt));
+                }
+                if (Math.abs(pitchIn) < 0.05 && Math.abs(st.steerSmoothed) < 0.05) {
+                    this._uprightAssist(st.entity.getRotation(), pc.Vec3.UP, angVel, 1.8 + st.stats.gyro * 2.4, dt);
+                }
+            }
+            if (st.stats.sailPower > 0) {
+                vel.add(forward.clone().mulScalar((st.stats.sailPower * (st.inWater ? 1.6 : 0.8)) / st.stats.mass * dt));
+            }
+
+            // 5. ALL DIRECTIONAL THRUSTERS, ROTORS, HOVER JETS, JUMP PISTONS & RECOIL WEAPONS!
+            st.boostActive = false;
+            st.fireActive = fire;
+            const rbSys = this.app.systems.rigidbody;
+            const spdMult = this.hacks.speedMult || 1;
+
+            // Fly Anywhere Hack (Space = soar up, Shift = turbo forward in ANY car!)
+            if (this.hacks.flyMode) {
+                if (jump) vel.y += 38 * dt;
+                if (boost) vel.add(forward.clone().mulScalar(55 * spdMult * dt));
+                if (Math.abs(pitch) > 0.02) vel.y += pitch * 26 * dt;
+                if (!isGrounded) this._uprightAssist(st.entity.getRotation(), pc.Vec3.UP, angVel, 3.5, dt);
+            }
+
+            // Super Speed Hack bonus on normal Throttle!
+            if (spdMult > 1 && Math.abs(throttle) > 0.05 && (isGrounded || this.hacks.flyMode)) {
+                vel.add(forward.clone().mulScalar(throttle * 26 * (spdMult - 1) * dt));
+            }
+
+            for (const b of st.blocks) {
+                if (b.broken || !b.vis) continue;
+                const d = b.def;
+                const bWorldRot = b.vis.getRotation();
+
+                // Thrusters (supports 'boost', 'throttle', 'always', and 'water' activation modes!)
+                if (d.thruster) {
+                    let on = false, mult = 1;
+                    if (d.thrustMode === 'always') on = true;
+                    else if (d.thrustMode === 'boost') on = boost;
+                    else if (d.thrustMode === 'throttle') { on = Math.abs(throttle) > 0.05; mult = throttle; }
+                    else if (d.thrustMode === 'water') { on = (st.inWater || pos.y < waterY + 2.2) && Math.abs(throttle) > 0.05; mult = throttle; }
+
+                    if (b.vis._animParts && b.vis._animParts.flames.length) {
+                        for (const f of b.vis._animParts.flames) {
+                            f.enabled = on;
+                            if (on) f.setLocalScale(f.getLocalScale().x, (0.85 + Math.random() * 0.45) * 1.4, f.getLocalScale().z);
+                        }
+                    }
+
+                    if (on) {
+                        st.boostActive = true;
+                        const wDir = bWorldRot.transformVector(new pc.Vec3(d.thrustDir[0], d.thrustDir[1], d.thrustDir[2])).normalize();
+                        const acc = ((d.thrustPower || 80) * mult * 1.15 * spdMult) / Math.pow(st.stats.mass, 0.52);
+                        vel.add(wDir.mulScalar(acc * dt));
+                        if (d.liftBonus) vel.y += (d.liftBonus * 0.65) / Math.pow(st.stats.mass, 0.5) * dt;
+                        if (d.chaoticWobble) {
+                            angVel.x += (Math.random() - 0.5) * d.chaoticWobble * 5 * dt;
+                            angVel.y += (Math.random() - 0.5) * d.chaoticWobble * 5 * dt;
+                        }
+                        CC_AUDIO.playBoostTick();
+                    }
+                }
+
+                // Helicopter Rotors
+                if (d.rotor) {
+                    const wUp = bWorldRot.transformVector(new pc.Vec3(0, 1, 0)).normalize();
+                    const rTh = boost ? 1.45 : (pitch > 0 ? 1.25 : (pitch < 0 ? 0.35 : 0.78));
+                    vel.add(wUp.mulScalar(((d.rotorLift || 60) * rTh * 0.68) / Math.pow(st.stats.mass, 0.52) * dt));
+                    if (Math.abs(throttle) > 0.05 && !isGrounded) vel.add(forward.clone().mulScalar(throttle * 26 * dt));
+                }
+
+                // VTOL Hover Jets
+                if (d.hoverJet) {
+                    const bp = b.vis.getPosition();
+                    let gY = -999;
+                    if (rbSys) {
+                        const hits = rbSys.raycastAll(bp, bp.clone().add(new pc.Vec3(0, -(d.hoverHeight + 2.5), 0)));
+                        for (const h of hits) if (h && h.entity && h.entity !== st.entity && h.point.y > gY) gY = h.point.y;
+                    }
+                    const sY = Math.max(gY, waterY);
+                    const clear = bp.y - sY;
+                    if (clear < d.hoverHeight) {
+                        const push = (1 - clear / d.hoverHeight) * (d.hoverPower || 58) * 1.1;
+                        vel.y += (push / Math.pow(st.stats.mass, 0.52)) * dt;
+                        vel.y *= Math.max(0.84, 1 - 2.4 * dt);
+                    }
+                }
+
+                // Spring Jump Pistons
+                if (d.jumper && jump && st.jumpCooldown <= 0) {
+                    const wDir = bWorldRot.transformVector(new pc.Vec3(d.thrustDir[0], d.thrustDir[1], d.thrustDir[2])).normalize();
+                    vel.add(wDir.mulScalar((d.jumpImpulse || 40) / Math.pow(st.stats.mass, 0.38)));
+                    st.jumpCooldown = this.hacks.rapidFire ? 0.12 : (d.cooldown || 1.1);
+                    CC_AUDIO.playJump();
+                    this.spawnEffect(b.vis.getPosition(), '#fbc531', 0.35, 2.0, 0.24);
+                }
+
+                // Alien Tractor Beam
+                if (d.tractorBeam && special) {
+                    this._pulseTractorBeam(st, b.vis.getPosition(), d.beamForce || 60, dt);
+                }
+
+                // ALL WEAPONS WITH REAL RECOIL FOR PROPULSION!
+                if (d.weapon) {
+                    if (b.fireTimer > 0) b.fireTimer -= dt;
+                    if (fire && b.fireTimer <= 0) {
+                        const rateMult = this.hacks.rapidFire ? 4.0 : 1.0;
+                        b.fireTimer = 1.0 / ((d.fireRate || 2.0) * rateMult);
+                        const wFire = bWorldRot.transformVector(new pc.Vec3(d.fireDir[0], d.fireDir[1], d.fireDir[2])).normalize();
+                        const muzzle = b.vis.getPosition().clone().add(wFire.clone().mulScalar(1.0));
+                        this._spawnProjectile(st, d, muzzle, wFire);
+                        CC_AUDIO.playWeapon(d.id);
+
+                        // REAL RECOIL IMPULSE!
+                        const rec = (d.recoil || 30) * 0.44 * Math.min(3, spdMult) / Math.pow(st.stats.mass, 0.46);
+                        vel.add(wFire.clone().mulScalar(-rec));
+                        this.spawnEffect(muzzle, d.projColor || '#ffd32a', 0.25, 0.85, 0.08);
+                    }
+                }
+
+                // Animations (spinning wheels, props, rotors, minigun barrels, disco balls!)
+                if (b.vis._animParts) {
+                    for (const wh of b.vis._animParts.wheels) wh.rotateLocal(-forwardSpeed * 55 * dt, 0, 0);
+                    for (const sp of b.vis._animParts.spinners) {
+                        let spd = sp.speed;
+                        if (sp.weaponSpin) spd = fire ? 1100 : 0;
+                        if (spd !== 0) {
+                            if (sp.axis === 'x') sp.entity.rotateLocal(spd * dt, 0, 0);
+                            else if (sp.axis === 'y') sp.entity.rotateLocal(0, spd * dt, 0);
+                            else sp.entity.rotateLocal(0, 0, spd * dt);
+                        }
+                    }
+                }
+            }
+
+            if (vel.length() > 750) vel.normalize().mulScalar(750);
+            rb.linearVelocity = vel;
+            rb.angularVelocity = angVel;
+        }
+
+        _uprightAssist(curRot, targetUp, angVel, strength, dt) {
+            const curUp = curRot.transformVector(pc.Vec3.UP);
+            const axis = new pc.Vec3().cross(curUp, targetUp);
+            const s = axis.length();
+            if (s > 0.005) {
+                axis.mulScalar(1 / s);
+                angVel.add(axis.mulScalar(Math.asin(Math.min(1, s)) * strength * 4.5 * dt));
+                angVel.x *= Math.max(0.65, 1 - strength * 0.45 * dt);
+                angVel.z *= Math.max(0.65, 1 - strength * 0.45 * dt);
+            }
+        }
+
+        _pulseTractorBeam(ownerSt, origin, force, dt) {
+            this.spawnEffect(origin.clone().add(new pc.Vec3(0, -2.5, 0)), '#00ff88', 0.6, 3.2, 0.14);
+            for (const v of this.orderedVehicles) {
+                if (v === ownerSt || !v.entity || !v.entity.rigidbody) continue;
+                if (v.entity.getPosition().distance(origin) < 26) {
+                    const vel = v.entity.rigidbody.linearVelocity.clone();
+                    vel.y += 28 * dt * 3;
+                    v.entity.rigidbody.linearVelocity = vel;
+                }
+            }
+        }
+
+        // ==================== FULL-SCREEN BUILDER INTEGRATION ====================
+        openBuilder(playerIdx) {
+            if (this.builderOpen) return;
+            this.builderOpen = true;
+            const pIdx = (playerIdx !== undefined && playerIdx < Math.max(1, this.orderedVehicles.length)) ? playerIdx : 0;
+
+            // Snapshot & disable all currently active original PlayCanvas cameras so BuilderCamera takes 100% full screen!
+            this.savedCameras = [];
+            const cams = this.app.root.findComponents('camera');
+            for (const cc of cams) {
+                if (cc.entity === CC_BUILDER.cameraEntity) continue;
+                if (cc.entity.enabled && cc.enabled) {
+                    this.savedCameras.push(cc.entity);
+                    cc.entity.enabled = false;
+                }
+            }
+
+            // Freeze live vehicles while building so they don't roll away!
+            this.frozenVehicles = [];
+            for (const st of this.orderedVehicles) {
+                if (st.entity && st.entity.rigidbody) {
+                    this.frozenVehicles.push({
+                        rb: st.entity.rigidbody,
+                        pos: st.entity.getPosition().clone(),
+                        rot: st.entity.getRotation().clone()
+                    });
+                    st.entity.rigidbody.linearVelocity = new pc.Vec3(0, 0, 0);
+                    st.entity.rigidbody.angularVelocity = new pc.Vec3(0, 0, 0);
+                }
+            }
+
+            const cfg = this.playerConfigs[pIdx];
+            const blocks = cfg.mode === 'custom' ? cfg.customBlocks : cfg.attachBlocks;
+            const liveSt = this.orderedVehicles[pIdx];
+            CC_BUILDER.open(pIdx, { mode: cfg.mode, blocks }, liveSt ? liveSt.veh : null);
+
+            if (window.CC_MOD_UI) {
+                CC_MOD_UI.showBuilder(this.orderedVehicles.length >= 2, pIdx, cfg.mode);
+            }
+            CC_AUDIO.playClick(620);
+        }
+
+        switchBuilderMode(newMode) {
+            if (!this.builderOpen) return;
+            const pIdx = CC_BUILDER.editingPlayer;
+            const cfg = this.playerConfigs[pIdx];
+            // Save current mode's blocks before switching!
+            if (cfg.mode === 'custom') cfg.customBlocks = CC_BUILDER.getBlueprint();
+            else cfg.attachBlocks = CC_BUILDER.getBlueprint();
+
+            cfg.mode = newMode;
+            const nextBlocks = newMode === 'custom' ? cfg.customBlocks : cfg.attachBlocks;
+            CC_BUILDER.setBuildMode(newMode, nextBlocks);
+            if (window.CC_MOD_UI) CC_MOD_UI.showBuilder(this.orderedVehicles.length >= 2, pIdx, newMode);
+            CC_AUDIO.playClick(680);
+        }
+
+        switchBuilderPlayer(newIdx) {
+            if (!this.builderOpen) return;
+            // Save current player's build
+            const curIdx = CC_BUILDER.editingPlayer;
+            const curCfg = this.playerConfigs[curIdx];
+            if (curCfg.mode === 'custom') curCfg.customBlocks = CC_BUILDER.getBlueprint();
+            else curCfg.attachBlocks = CC_BUILDER.getBlueprint();
+
+            const nextCfg = this.playerConfigs[newIdx];
+            const liveSt = this.orderedVehicles[newIdx];
+            const blocks = nextCfg.mode === 'custom' ? nextCfg.customBlocks : nextCfg.attachBlocks;
+            CC_BUILDER.open(newIdx, { mode: nextCfg.mode, blocks }, liveSt ? liveSt.veh : null);
+            if (window.CC_MOD_UI) CC_MOD_UI.showBuilder(this.orderedVehicles.length >= 2, newIdx, nextCfg.mode);
+            CC_AUDIO.playClick(680);
+        }
+
+        closeBuilderAndApply() {
+            if (!this.builderOpen) return;
+            const pIdx = CC_BUILDER.editingPlayer;
+            const res = CC_BUILDER.close();
+            const cfg = this.playerConfigs[pIdx];
+            cfg.mode = res.mode;
+            if (res.mode === 'custom') cfg.customBlocks = res.blocks;
+            else cfg.attachBlocks = res.blocks;
+
+            this.builderOpen = false;
+
+            // Restore original game cameras (exact 1P or 2P Split-Screen state!)
+            for (const camEnt of this.savedCameras) {
+                if (camEnt && !camEnt._destroyed) camEnt.enabled = true;
+            }
+            this.savedCameras = [];
+
+            // Restore frozen positions & apply new attachments/custom builds!
+            for (const f of this.frozenVehicles) {
+                if (f.rb && f.rb.entity && !f.rb.entity._destroyed) {
+                    const eu = f.rb.entity.getEulerAngles().clone();
+                    f.rb.teleport(f.pos, eu);
+                    f.rb.linearVelocity = new pc.Vec3(0, 0, 0);
+                    f.rb.angularVelocity = new pc.Vec3(0, 0, 0);
+                }
+            }
+            this.frozenVehicles = [];
+
+            for (const st of this.orderedVehicles) {
+                this._applyConfigToVehicle(st);
+            }
+
+            if (window.CC_MOD_UI) CC_MOD_UI.hideBuilder();
+            const canvas = document.getElementById('application-canvas');
+            if (canvas) canvas.focus();
+            CC_AUDIO.playJump();
+        }
+
+        // ==================== SPLIT SCREEN & TOGGLES ====================
+        toggleDestruction() {
+            this.naturalDestruction = !this.naturalDestruction;
+            if (window.CC_MOD_UI) {
+                CC_MOD_UI.syncToggles();
+                CC_MOD_UI.showBanner(`💥 NATURAL DESTRUCTION: ${this.naturalDestruction ? 'ON' : 'OFF'}`, 1.6);
+            }
+            CC_AUDIO.playClick(580);
+        }
+
+        togglePvp() {
+            this.pvpMode = !this.pvpMode;
+            if (window.CC_MOD_UI) {
+                CC_MOD_UI.syncToggles();
+                CC_MOD_UI.showBanner(`⚔️ PVP WEAPON DESTRUCTION: ${this.pvpMode ? 'ON' : 'OFF'}`, 1.8);
+            }
+            CC_AUDIO.playClick(520);
+        }
+
+        toggleSplitScreen() {
+            try {
+                const gm = (window.CcGameMode && window.CcGameMode.instance) || (window.GameMode && window.GameMode.instance);
+                if (gm && typeof gm.isMultiplayerEnabled === 'boolean') {
+                    gm.isMultiplayerEnabled = !gm.isMultiplayerEnabled;
+                    if (gm.onLocalMultiplayerToggled) gm.onLocalMultiplayerToggled();
+                    CC_AUDIO.playClick(660);
+                    return;
+                }
+            } catch (e) {}
+            // Fallback hint if on splash/menu
+            if (window.CC_MOD_UI) CC_MOD_UI.showBanner('Click Play! first, then toggle 2P Split-Screen!', 2.0);
+        }
+
+        // ==================== SANDBOX HACKS ====================
+        _applyCurrencyHacks() {
+            try {
+                const cur = window.CcAccount && window.CcAccount.main && window.CcAccount.main.currency;
+                if (!cur) return;
+                if (this.hacks.infStars && cur.getAmount(0) < 9999999) {
+                    cur.setAmount(0, 9999999);
+                }
+                if (this.hacks.infWrenches && cur.getAmount(1) < 999999) {
+                    cur.setAmount(1, 999999);
+                }
+            } catch (e) {}
+        }
+
+        toggleHack(key) {
+            this.hacks[key] = !this.hacks[key];
+            if (key === 'infStars' || key === 'infWrenches') this._applyCurrencyHacks();
+            CC_AUDIO.playClick(this.hacks[key] ? 780 : 480);
+            if (window.CC_MOD_UI) CC_MOD_UI.syncHacksButton();
+            return this.hacks[key];
+        }
+
+        setSpeedMult(mult) {
+            this.hacks.speedMult = mult;
+            CC_AUDIO.playClick(700);
+            if (window.CC_MOD_UI) CC_MOD_UI.syncHacksButton();
+        }
+
+        setGravityMode(mode) {
+            this.hacks.gravityMode = mode;
+            const g = mode === 'zerog' ? -0.4 : (mode === 'moon' ? -3.4 : -9.81);
+            try {
+                if (this.app && this.app.systems && this.app.systems.rigidbody) {
+                    this.app.systems.rigidbody.gravity.set(0, g, 0);
+                }
+            } catch (e) {}
+            CC_AUDIO.playClick(660);
+            if (window.CC_MOD_UI) CC_MOD_UI.syncHacksButton();
+        }
+
+        grantCurrencyBundle(stars = 10000, wrenches = 1000) {
+            try {
+                const cur = window.CcAccount && window.CcAccount.main && window.CcAccount.main.currency;
+                if (cur) {
+                    cur.addAmount(0, stars);
+                    cur.addAmount(1, wrenches);
+                    CC_AUDIO.playClick(880);
+                }
+            } catch (e) {}
+        }
+
+        unlockAllStockCars() {
+            let unlocked = 0;
+            try {
+                const gm = window.GarageManager && window.GarageManager.instance;
+                const garage = window.CcAccount && window.CcAccount.main && window.CcAccount.main.garage;
+                if (gm && garage && Array.isArray(gm.vehicleBodies)) {
+                    for (const body of gm.vehicleBodies) {
+                        if (!garage.hasVehicle(body)) {
+                            garage.addVehicle(body);
+                            unlocked++;
+                        }
+                    }
+                }
+                if (window.AccountManager && window.AccountManager.instance && window.AccountManager.instance.saveAccounts) {
+                    window.AccountManager.instance.saveAccounts();
+                }
+                CC_AUDIO.playClick(920);
+            } catch (e) {}
+            return unlocked;
+        }
+
+        hasActiveHacks() {
+            const h = this.hacks;
+            return h.infStars || h.infWrenches || h.godMode || h.rapidFire || h.flyMode || h.speedMult > 1 || h.gravityMode !== 'normal';
+        }
+
+        // ==================== INPUT & MAIN LOOP ====================
+        _bindKeys() {
+            window.addEventListener('keydown', e => {
+                if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
+                this.keys[e.code] = true;
+                if (e.repeat) return;
+
+                if (e.code === 'KeyB') {
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                    if (this.builderOpen) this.closeBuilderAndApply();
+                    else this.openBuilder(0);
+                    return;
+                }
+                if (e.code === 'Escape' && this.builderOpen) {
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                    this.closeBuilderAndApply();
+                    return;
+                }
+                if (e.code === 'KeyC' && !this.builderOpen) {
+                    this.resetDrivingCamera();
+                    return;
+                }
+            }, true);
+
+            window.addEventListener('keyup', e => {
+                this.keys[e.code] = false;
+            }, true);
+
+            window.addEventListener('blur', () => { this.keys = {}; });
+        }
+
+        _update(dt) {
+            dt = Math.min(dt, 0.05);
+
+            if (this.builderOpen) {
+                CC_BUILDER.update(dt);
+                // Keep live vehicles pinned while building
+                for (const f of this.frozenVehicles) {
+                    if (f.rb && f.rb.entity && !f.rb.entity._destroyed) {
+                        f.rb.linearVelocity = new pc.Vec3(0, 0, 0);
+                        f.rb.angularVelocity = new pc.Vec3(0, 0, 0);
+                    }
+                }
+                return;
+            }
+
+            if (!this._followHooked) this._hookFollowCamera();
+
+            // Periodically suppress original ad promos, focus-pause overlays & tutorial popups!
+            this._popupTimer -= dt;
+            if (this._popupTimer <= 0) {
+                this._popupTimer = 0.25;
+                this._suppressPopups();
+                this._applyCurrencyHacks();
+            }
+
+            // Keyboard driving camera rotation (J/U = orbit left/right, Numpad4/6/8/2 = orbit, C = reset!)
+            const k = this.keys;
+            if (k['KeyJ'] || k['Numpad4']) { this.camOrbit[0].active = true; this.camOrbit[0].yaw += 110 * dt; }
+            if (k['KeyU'] || k['Numpad6']) { this.camOrbit[0].active = true; this.camOrbit[0].yaw -= 110 * dt; }
+            if (k['Numpad8']) { this.camOrbit[0].active = true; this.camOrbit[0].pitch = pc.math.clamp(this.camOrbit[0].pitch + 70 * dt, -12, 78); }
+            if (k['Numpad2']) { this.camOrbit[0].active = true; this.camOrbit[0].pitch = pc.math.clamp(this.camOrbit[0].pitch - 70 * dt, -12, 78); }
+
+            this._syncLiveVehicles();
+
+            for (const st of this.orderedVehicles) {
+                this._updateVehicleMod(st, dt);
+            }
+
+            this._updateProjectilesAndDebris(dt);
+            if (window.CC_MOD_UI) CC_MOD_UI.updateTelemetry(dt, this.orderedVehicles);
+        }
+
+        _updateProjectilesAndDebris(dt) {
+            const rbSys = this.app.systems.rigidbody;
+            for (let i = this.projectiles.length - 1; i >= 0; i--) {
+                const p = this.projectiles[i];
+                p.life -= dt;
+                if (p.life <= 0 || !p.entity || p.entity._destroyed) {
+                    if (p.entity && !p.entity._destroyed) p.entity.destroy();
+                    this.projectiles.splice(i, 1);
+                    continue;
+                }
+                if (!p.def.isBeam && p.def.projSpeed < 160) p.vel.y -= 14 * dt;
+                const nextPos = p.pos.clone().add(p.vel.clone().mulScalar(dt));
+
+                let hit = false;
+                // Check rival player vehicles first!
+                for (const st of this.orderedVehicles) {
+                    if (!st || st === p.owner || !st.entity || st.entity._destroyed) continue;
+                    if (st.entity.getPosition().distance(nextPos) < 2.2) {
+                        hit = true;
+                        this.explodeAt(nextPos, p.def.blastRadius || 2.5, p.def.damage || 35, p.owner, p.color);
+                        break;
+                    }
+                }
+                // World raycast ignoring shooter
+                if (!hit && rbSys) {
+                    const hits = rbSys.raycastAll(p.pos, nextPos);
+                    let best = null, bd = 1e9;
+                    for (const h of hits) {
+                        if (!h || !h.entity) continue;
+                        if (p.owner && h.entity === p.owner.entity) continue;
+                        const d = h.point.distance(p.pos);
+                        if (d < bd) { bd = d; best = h; }
+                    }
+                    if (best) {
+                        hit = true;
+                        this.explodeAt(best.point, p.def.blastRadius || 2.0, p.def.damage || 25, p.owner, p.color);
+                    }
+                }
+                if (hit) {
+                    p.entity.destroy();
+                    this.projectiles.splice(i, 1);
+                } else {
+                    p.pos.copy(nextPos);
+                    p.entity.setPosition(p.pos);
+                }
+            }
+
+            for (let i = this.effects.length - 1; i >= 0; i--) {
+                const fx = this.effects[i];
+                fx.t += dt;
+                if (fx.t >= fx.duration || !fx.entity || fx.entity._destroyed) {
+                    if (fx.entity && !fx.entity._destroyed) fx.entity.destroy();
+                    this.effects.splice(i, 1);
+                    continue;
+                }
+                const sc = pc.math.lerp(fx.startScale, fx.endScale, fx.t / fx.duration);
+                fx.entity.setLocalScale(sc, sc, sc);
+            }
+
+            for (let i = this.debris.length - 1; i >= 0; i--) {
+                const d = this.debris[i];
+                d.life -= dt;
+                if (d.life <= 0) {
+                    if (d.entity && !d.entity._destroyed) d.entity.destroy();
+                    this.debris.splice(i, 1);
+                }
+            }
+        }
+    }
+
+    window.CC_MOD = new CCModEngine();
+    window.addEventListener('load', () => CC_MOD.boot());
+})();

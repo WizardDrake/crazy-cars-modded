@@ -1,0 +1,675 @@
+// Unobtrusive Mod HUD Bar + Full-Screen Plane-Crazy 3D Builder UI
+// Sits cleanly on top of original Crazy Cars v1.3.2 without blocking Garage, Coins, or Split-Screen!
+
+(function () {
+    'use strict';
+
+    const SAVE_KEY = 'cc_orig_mod_blueprints_v1';
+
+    class CCModUI {
+        constructor() {
+            this.cb = {};
+            this.activeCat = 'rocket';
+            this.bannerTimer = 0;
+            this.barCollapsed = false;
+        }
+
+        init(callbacks) {
+            this.cb = callbacks;
+            this._injectDOM();
+            this._wireEvents();
+            this.renderBuilderCatalog();
+            this.renderSwatches();
+            this.syncToggles();
+        }
+
+        _blur(el) { if (el && el.blur) el.blur(); }
+
+        _injectDOM() {
+            const root = document.createElement('div');
+            root.id = 'cc-mod-root';
+            root.innerHTML = `
+                <!-- COMPACT TOP-CENTER MOD BAR (Never blocks original top-left menu or top-right coins!) -->
+                <div id="cc-mod-bar">
+                    <button class="cc-btn cc-btn-builder" id="m-btn-builder">🔧 Builder [B]</button>
+                    <button class="cc-btn cc-btn-hacks" id="m-btn-hacks">⚡ Hacks</button>
+                    <button class="cc-btn cc-btn-on" id="m-btn-destruct">💥 Destruct: ON</button>
+                    <button class="cc-btn" id="m-btn-pvp">⚔️ PvP: OFF</button>
+                    <button class="cc-btn" id="m-btn-repair" title="Repair broken parts">🔄</button>
+                    <button class="cc-btn" id="m-btn-keys" title="Mod Controls">⌨️</button>
+                    <button class="cc-btn" id="m-btn-collapse" title="Hide/Show Mod Bar">▴</button>
+                </div>
+                <button class="cc-btn cc-btn-builder hidden" id="m-btn-expand">🔧 Mod Bar ▾</button>
+
+                <!-- PVP SCOREBOARD (Visible when 2P + PvP ON) -->
+                <div id="cc-pvp-scoreboard" class="hidden">
+                    <span class="score-p1">P1 KOs: <span id="score-p1-val">0</span></span>
+                    <span style="color:var(--text-dim)">⚔️</span>
+                    <span class="score-p2">P2 KOs: <span id="score-p2-val">0</span></span>
+                </div>
+
+                <!-- BANNER -->
+                <div id="cc-banner" class="hidden"></div>
+
+                <!-- COMPACT BOTTOM-CENTER MOD STATUS PILL -->
+                <div id="cc-mod-pill">
+                    <span id="mp-mode" class="mp-badge">🚗 STOCK + PARTS</span>
+                    <span id="mp-parts">Parts: 7/7</span>
+                    <span id="mp-speed" class="mp-speed">0 KM/H</span>
+                    <span id="mp-hint" class="mp-hint">Drag/J-U: Rotate Cam (C Reset) • Shift: Boost • F: Fire • B: Builder</span>
+                </div>
+
+                <!-- FULL-SCREEN PLANE-CRAZY 3D BUILDER OVERLAY -->
+                <div id="cc-builder-ui" class="hidden">
+                    <div class="b-topbar">
+                        <div class="b-bar-group">
+                            <span style="font-weight:900;color:var(--accent-gold);font-size:13.5px;">🔧 CRAFT BUILDER</span>
+                            <!-- MODE 1 vs MODE 2 SWITCHER -->
+                            <div class="b-bar-group b-mode-tabs">
+                                <button class="cc-btn cc-btn-on" id="b-mode-attach">🚗 Attach to Stock Car</button>
+                                <button class="cc-btn" id="b-mode-custom">🧱 Brand-New Craft</button>
+                            </div>
+                            <!-- 2P PLAYER SWITCHER (Shown when original Split-Screen is active!) -->
+                            <div id="b-player-switch" class="b-bar-group hidden">
+                                <button class="cc-btn cc-btn-on" id="b-edit-p1">P1</button>
+                                <button class="cc-btn" id="b-edit-p2">P2</button>
+                            </div>
+                        </div>
+
+                        <div class="b-bar-group">
+                            <button class="cc-btn cc-btn-on" id="b-tool-place">➕ Place [1]</button>
+                            <button class="cc-btn" id="b-tool-delete">🗑️ Del [2]</button>
+                            <button class="cc-btn" id="b-tool-paint">🎨 Paint [3]</button>
+                            <button class="cc-btn" id="b-tool-orbit">🔄 Orbit [4]</button>
+                            <button class="cc-btn cc-btn-gold" id="b-tool-config">⚙️ Edit Part [5]</button>
+                            <button class="cc-btn" id="b-rot-y">↻ Yaw [R]</button>
+                            <button class="cc-btn" id="b-rot-x">⤾ Pitch [T]</button>
+                            <button class="cc-btn cc-btn-on" id="b-mirror">🪞 Mirror: ON [M]</button>
+                            <button class="cc-btn" id="b-undo" title="Ctrl+Z">↩️</button>
+                            <button class="cc-btn" id="b-redo" title="Ctrl+Y">↪️</button>
+                            <button class="cc-btn" id="b-raise" title="Raise parts">⬆️</button>
+                            <button class="cc-btn cc-btn-danger" id="b-clear">🧹 Clear</button>
+                        </div>
+
+                        <div class="b-bar-group">
+                            <button class="cc-btn cc-btn-gold" id="b-btn-presets">📦 Presets</button>
+                            <button class="cc-btn" id="b-btn-saves">💾 Saves</button>
+                            <button class="cc-btn cc-btn-primary" id="b-btn-launch">🚀 LAUNCH! [B]</button>
+                        </div>
+                    </div>
+
+                    <div class="b-middle">
+                        <!-- Left Craft Stats & Paint -->
+                        <div class="b-panel">
+                            <h4 id="b-mode-heading">Stock Car + Attachments</h4>
+                            <div class="b-badges" id="b-badges"></div>
+                            <div class="b-stat-grid">
+                                <div class="b-stat"><span>Parts</span><strong id="bs-count">0</strong></div>
+                                <div class="b-stat"><span>Thrust</span><strong id="bs-thrust">0</strong></div>
+                                <div class="b-stat"><span>Recoil</span><strong id="bs-recoil">0</strong></div>
+                                <div class="b-stat"><span>Wing Lift</span><strong id="bs-lift">0</strong></div>
+                                <div class="b-stat"><span>Float</span><strong id="bs-float">0</strong></div>
+                                <div class="b-stat"><span>Est. Top</span><strong id="bs-speed">0 km/h</strong></div>
+                            </div>
+                            <h4>Paint Color</h4>
+                            <div class="b-swatches" id="b-swatches"></div>
+                            <button class="cc-btn" id="b-paint-all" style="width:100%;margin-bottom:8px;min-height:30px;font-size:11px;">🖌️ Paint All Parts</button>
+                            <h4>Camera</h4>
+                            <div class="b-cam-row">
+                                <button class="cc-btn" id="b-cam-iso">Iso</button>
+                                <button class="cc-btn" id="b-cam-top">Top</button>
+                                <button class="cc-btn" id="b-cam-front">Front</button>
+                                <button class="cc-btn" id="b-cam-side">Side</button>
+                            </div>
+                        </div>
+
+                        <!-- Right Selected Part Info & Individual Part Property Editor -->
+                        <div class="b-panel b-part-info" id="b-right-panel">
+                            <div id="b-info-view">
+                                <h4>Selected Part</h4>
+                                <div class="pi-name" id="b-pi-name">Afterburner Jet</div>
+                                <div class="pi-desc" id="b-pi-desc"></div>
+                                <div class="pi-tags" id="b-pi-tags"></div>
+                                <div style="margin-top:10px;padding-top:8px;border-top:1px solid var(--border-glass);font-size:10.5px;color:var(--text-dim);line-height:1.4;">
+                                    <b>Drag anywhere</b> to rotate camera! Click <b>⚙️ Edit Part [5]</b> then tap any placed part to customize its <b>Power, Recoil, Fire Rate, Lift, Buoyancy, HP</b> &amp; more!
+                                </div>
+                            </div>
+                            <div id="b-editor-view" class="hidden">
+                                <h4>⚙️ Edit Individual Part</h4>
+                                <div class="pi-name" id="be-part-name">Click any placed part...</div>
+                                <div id="be-fields" class="be-fields"></div>
+                                <div id="be-actions" class="be-actions hidden">
+                                    <button class="cc-btn cc-btn-on" id="be-apply-all" style="width:100%;min-height:30px;font-size:11px;">📋 Apply to All Same Parts</button>
+                                    <button class="cc-btn" id="be-reset-one" style="width:100%;min-height:28px;font-size:11px;">↺ Reset Part Defaults</button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="b-dock">
+                        <div class="b-cats" id="b-cats"></div>
+                        <div class="b-parts-strip" id="b-parts-strip"></div>
+                    </div>
+                </div>
+
+                <!-- MODAL -->
+                <div id="cc-modal-backdrop" class="cc-modal-backdrop hidden">
+                    <div class="cc-modal">
+                        <div class="cc-modal-head">
+                            <h3 id="cc-modal-title">Modal</h3>
+                            <button class="cc-btn" id="cc-modal-close">✕ Close</button>
+                        </div>
+                        <div id="cc-modal-body"></div>
+                    </div>
+                </div>
+            `;
+            document.body.appendChild(root);
+        }
+
+        _wireEvents() {
+            // Prevent clicking any mod HUD / builder / modal button from blurring #application-canvas
+            // OR clicking through onto the PlayCanvas canvas UI underneath!
+            const modRoot = document.getElementById('cc-mod-root');
+            if (modRoot) {
+                for (const evName of ['mousedown', 'pointerdown', 'mouseup', 'pointerup', 'touchstart', 'touchend']) {
+                    modRoot.addEventListener(evName, e => {
+                        if (e.target && e.target !== modRoot) {
+                            e.stopPropagation();
+                            const tag = e.target.tagName;
+                            if ((evName === 'mousedown' || evName === 'pointerdown') && tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT' && tag !== 'OPTION') {
+                                e.preventDefault();
+                            }
+                        }
+                    });
+                }
+            }
+
+            const on = (id, fn) => {
+                const el = document.getElementById(id);
+                if (el) el.addEventListener('click', e => {
+                    e.stopPropagation();
+                    this._blur(el);
+                    fn(e);
+                    const c = document.getElementById('application-canvas');
+                    if (c && (!document.activeElement || document.activeElement.tagName !== 'INPUT')) c.focus();
+                });
+            };
+
+            // Top Mod Bar
+            on('m-btn-builder', () => this.cb.openBuilder());
+            on('m-btn-hacks', () => this.openHacksModal());
+            on('m-btn-destruct', () => this.cb.toggleDestruction());
+            on('m-btn-pvp', () => this.cb.togglePvp());
+            on('m-btn-repair', () => this.cb.repairAll());
+            on('m-btn-keys', () => this.openKeysModal());
+            on('m-btn-collapse', () => {
+                this.barCollapsed = true;
+                document.getElementById('cc-mod-bar').classList.add('hidden');
+                document.getElementById('m-btn-expand').classList.remove('hidden');
+            });
+            on('m-btn-expand', () => {
+                this.barCollapsed = false;
+                document.getElementById('cc-mod-bar').classList.remove('hidden');
+                document.getElementById('m-btn-expand').classList.add('hidden');
+            });
+
+            // Builder Controls
+            on('b-mode-attach', () => this.cb.switchBuilderMode('attach'));
+            on('b-mode-custom', () => this.cb.switchBuilderMode('custom'));
+            on('b-edit-p1', () => this.cb.switchBuilderPlayer(0));
+            on('b-edit-p2', () => this.cb.switchBuilderPlayer(1));
+            on('b-tool-place', () => { CC_BUILDER.setTool('place'); this.refreshBuilderToolbar(); });
+            on('b-tool-delete', () => { CC_BUILDER.setTool('delete'); this.refreshBuilderToolbar(); });
+            on('b-tool-paint', () => { CC_BUILDER.setTool('paint'); this.refreshBuilderToolbar(); });
+            on('b-tool-orbit', () => { CC_BUILDER.setTool('orbit'); this.refreshBuilderToolbar(); });
+            on('b-tool-config', () => { CC_BUILDER.setTool('config'); this.refreshBuilderToolbar(); });
+            on('be-apply-all', () => CC_BUILDER.applySelectedPropsToAllSame());
+            on('be-reset-one', () => CC_BUILDER.resetSelectedBlockProps());
+            on('b-rot-y', () => { CC_BUILDER.rotatePart('y'); this.refreshBuilderToolbar(); });
+            on('b-rot-x', () => { CC_BUILDER.rotatePart('x'); this.refreshBuilderToolbar(); });
+            on('b-mirror', () => { CC_BUILDER.toggleMirror(); this.refreshBuilderToolbar(); });
+            on('b-undo', () => CC_BUILDER.undo());
+            on('b-redo', () => CC_BUILDER.redo());
+            on('b-raise', () => CC_BUILDER.nudgeY(1));
+            on('b-clear', () => CC_BUILDER.clearBuild());
+            on('b-paint-all', () => CC_BUILDER.paintAll());
+            on('b-cam-iso', () => CC_BUILDER.setCameraPreset('iso'));
+            on('b-cam-top', () => CC_BUILDER.setCameraPreset('top'));
+            on('b-cam-front', () => CC_BUILDER.setCameraPreset('front'));
+            on('b-cam-side', () => CC_BUILDER.setCameraPreset('side'));
+            on('b-btn-presets', () => this.openPresetsModal());
+            on('b-btn-saves', () => this.openSavesModal());
+            on('b-btn-launch', () => this.cb.launchFromBuilder());
+
+            on('cc-modal-close', () => this.closeModal());
+            document.getElementById('cc-modal-backdrop').addEventListener('click', e => {
+                if (e.target.id === 'cc-modal-backdrop') this.closeModal();
+            });
+        }
+
+        syncSplitState(is2P) {
+            const sb = document.getElementById('cc-pvp-scoreboard');
+            if (sb) sb.classList.toggle('hidden', !(is2P && CC_MOD.pvpMode));
+        }
+
+        syncToggles() {
+            const dBtn = document.getElementById('m-btn-destruct');
+            if (dBtn) {
+                dBtn.textContent = `💥 Destruct: ${CC_MOD.naturalDestruction ? 'ON' : 'OFF'}`;
+                dBtn.classList.toggle('cc-btn-on', CC_MOD.naturalDestruction);
+            }
+            const pBtn = document.getElementById('m-btn-pvp');
+            if (pBtn) {
+                pBtn.textContent = `⚔️ PvP: ${CC_MOD.pvpMode ? 'ON' : 'OFF'}`;
+                pBtn.classList.toggle('cc-btn-warn-on', CC_MOD.pvpMode);
+            }
+            const sb = document.getElementById('cc-pvp-scoreboard');
+            if (sb) {
+                sb.classList.toggle('hidden', !(CC_MOD.orderedVehicles.length >= 2 && CC_MOD.pvpMode));
+                document.getElementById('score-p1-val').textContent = CC_MOD.pvpScores[0];
+                document.getElementById('score-p2-val').textContent = CC_MOD.pvpScores[1];
+            }
+            this.syncHacksButton();
+        }
+
+        syncHacksButton() {
+            const hb = document.getElementById('m-btn-hacks');
+            if (hb) {
+                const any = CC_MOD.hasActiveHacks();
+                hb.classList.toggle('cc-btn-hacks-active', any);
+                hb.textContent = any ? '⚡ Hacks: ON' : '⚡ Hacks';
+            }
+        }
+
+        openHacksModal() {
+            const wrap = document.createElement('div');
+            const render = () => {
+                const h = CC_MOD.hacks;
+                wrap.innerHTML = `
+                    <div class="hk-grid">
+                        <button class="hk-card ${h.infStars ? 'on' : ''}" data-hk="infStars">
+                            <div><strong>⭐ Infinite Stars</strong><small>Locks Stars at 9,999,999</small></div>
+                            <span class="hk-pill">${h.infStars ? 'ON' : 'OFF'}</span>
+                        </button>
+                        <button class="hk-card ${h.infWrenches ? 'on' : ''}" data-hk="infWrenches">
+                            <div><strong>🔧 Infinite Wrenches</strong><small>Locks Wrenches at 999,999</small></div>
+                            <span class="hk-pill">${h.infWrenches ? 'ON' : 'OFF'}</span>
+                        </button>
+                        <button class="hk-card ${h.godMode ? 'on' : ''}" data-hk="godMode">
+                            <div><strong>🛡️ God Mode</strong><small>Indestructible parts &amp; car</small></div>
+                            <span class="hk-pill">${h.godMode ? 'ON' : 'OFF'}</span>
+                        </button>
+                        <button class="hk-card ${h.rapidFire ? 'on' : ''}" data-hk="rapidFire">
+                            <div><strong>🔥 Rapid Fire / No CD</strong><small>4× weapon rate &amp; instant jump</small></div>
+                            <span class="hk-pill">${h.rapidFire ? 'ON' : 'OFF'}</span>
+                        </button>
+                        <button class="hk-card ${h.flyMode ? 'on' : ''}" data-hk="flyMode">
+                            <div><strong>✈️ Fly Anywhere</strong><small>Hold Space to fly in ANY car</small></div>
+                            <span class="hk-pill">${h.flyMode ? 'ON' : 'OFF'}</span>
+                        </button>
+                        <button class="hk-card hk-action" id="hk-unlock-all">
+                            <div><strong>🔓 Unlock All Stock Cars</strong><small>Adds every stock car to Garage</small></div>
+                            <span class="hk-pill" id="hk-unlock-pill">GO</span>
+                        </button>
+                    </div>
+
+                    <div class="hk-section">
+                        <span class="hk-label">🚀 Super Speed Multiplier</span>
+                        <div class="hk-btn-row">
+                            ${[1, 2, 5, 10].map(m => `<button class="cc-btn ${h.speedMult === m ? 'cc-btn-on' : ''}" data-spd="${m}">${m}x</button>`).join('')}
+                        </div>
+                    </div>
+
+                    <div class="hk-section">
+                        <span class="hk-label">🌙 Gravity Mode</span>
+                        <div class="hk-btn-row">
+                            <button class="cc-btn ${h.gravityMode === 'normal' ? 'cc-btn-on' : ''}" data-grav="normal">🌍 Normal</button>
+                            <button class="cc-btn ${h.gravityMode === 'moon' ? 'cc-btn-on' : ''}" data-grav="moon">🌙 Moon</button>
+                            <button class="cc-btn ${h.gravityMode === 'zerog' ? 'cc-btn-on' : ''}" data-grav="zerog">🌌 Zero-G</button>
+                        </div>
+                    </div>
+
+                    <div class="hk-section" style="display:flex;gap:8px;flex-wrap:wrap;">
+                        <button class="cc-btn cc-btn-gold" id="hk-give-bundle" style="flex:1;">🎁 +10,000 Stars &amp; +1,000 Wrenches</button>
+                    </div>
+                `;
+
+                wrap.querySelectorAll('[data-hk]').forEach(btn => {
+                    btn.onclick = () => { CC_MOD.toggleHack(btn.dataset.hk); render(); };
+                });
+                wrap.querySelectorAll('[data-spd]').forEach(btn => {
+                    btn.onclick = () => { CC_MOD.setSpeedMult(parseInt(btn.dataset.spd, 10)); render(); };
+                });
+                wrap.querySelectorAll('[data-grav]').forEach(btn => {
+                    btn.onclick = () => { CC_MOD.setGravityMode(btn.dataset.grav); render(); };
+                });
+                wrap.querySelector('#hk-give-bundle').onclick = () => {
+                    CC_MOD.grantCurrencyBundle(10000, 1000);
+                };
+                wrap.querySelector('#hk-unlock-all').onclick = () => {
+                    const count = CC_MOD.unlockAllStockCars();
+                    const pill = wrap.querySelector('#hk-unlock-pill');
+                    if (pill) pill.textContent = count > 0 ? `+${count}!` : 'ALL OWNED';
+                };
+            };
+            render();
+            this._openModal('⚡ Mod Hacks & Sandbox Cheats', wrap);
+        }
+
+        showBanner() {
+            // Keep screen popup-free! (PvP KO score updates directly on the compact scoreboard.)
+        }
+
+        updateTelemetry(dt, liveVehicles) {
+            if (this.bannerTimer > 0) {
+                this.bannerTimer -= dt;
+                if (this.bannerTimer <= 0) document.getElementById('cc-banner').classList.add('hidden');
+            }
+            const pill = document.getElementById('cc-mod-pill');
+            if (!pill) return;
+            const p1 = liveVehicles[0];
+            if (!p1 || !p1.entity || !p1.entity.rigidbody) {
+                pill.classList.add('hidden');
+                return;
+            }
+            pill.classList.remove('hidden');
+            const cfg = CC_MOD.playerConfigs[0];
+            const spd = Math.round(p1.entity.rigidbody.linearVelocity.length() * 3.6);
+            document.getElementById('mp-mode').textContent = cfg.mode === 'custom' ? '🧱 CUSTOM CRAFT' : '🚗 STOCK + PARTS';
+            document.getElementById('mp-parts').textContent = `Parts: ${p1.stats.activeParts}/${p1.blocks.length}`;
+            const spdEl = document.getElementById('mp-speed');
+            spdEl.textContent = spd >= 700 ? `⚡ ${spd} KM/H MACH!` : `${spd} KM/H`;
+            spdEl.classList.toggle('mach', spd >= 700);
+        }
+
+        showBuilder(is2P, editingPlayer, mode) {
+            document.getElementById('cc-mod-bar').classList.add('hidden');
+            document.getElementById('m-btn-expand').classList.add('hidden');
+            document.getElementById('cc-mod-pill').classList.add('hidden');
+            document.getElementById('cc-builder-ui').classList.remove('hidden');
+
+            document.getElementById('b-mode-attach').classList.toggle('cc-btn-on', mode === 'attach');
+            document.getElementById('b-mode-custom').classList.toggle('cc-btn-on', mode === 'custom');
+            document.getElementById('b-mode-heading').textContent = mode === 'attach' ? 'Stock Car + Attachments' : 'Brand-New Custom Craft';
+
+            const sw = document.getElementById('b-player-switch');
+            sw.classList.toggle('hidden', !is2P);
+            document.getElementById('b-edit-p1').classList.toggle('cc-btn-on', editingPlayer === 0);
+            document.getElementById('b-edit-p2').classList.toggle('cc-btn-on', editingPlayer === 1);
+
+            this.refreshBuilderToolbar();
+            this.updateBuilderStats(CC_BUILDER.blocks, mode);
+            this.updatePartInfo(CC_BUILDER.selectedPart);
+        }
+
+        hideBuilder() {
+            document.getElementById('cc-builder-ui').classList.add('hidden');
+            if (this.barCollapsed) document.getElementById('m-btn-expand').classList.remove('hidden');
+            else document.getElementById('cc-mod-bar').classList.remove('hidden');
+            this.syncToggles();
+        }
+
+        renderBuilderCatalog() {
+            const catsEl = document.getElementById('b-cats');
+            catsEl.innerHTML = '';
+            for (const cat of CC_PARTS.CATEGORIES) {
+                const btn = document.createElement('button');
+                btn.className = 'b-cat-btn' + (cat.id === this.activeCat ? ' active' : '');
+                btn.textContent = `${cat.icon} ${cat.name}`;
+                btn.onclick = () => {
+                    this._blur(btn);
+                    this.activeCat = cat.id;
+                    this.renderBuilderCatalog();
+                    CC_AUDIO.playClick(600);
+                };
+                catsEl.appendChild(btn);
+            }
+            const strip = document.getElementById('b-parts-strip');
+            strip.innerHTML = '';
+            const parts = Object.values(CC_PARTS.PARTS).filter(p => p.cat === this.activeCat);
+            for (const p of parts) {
+                const card = document.createElement('button');
+                card.className = 'b-part-card' + (CC_BUILDER.selectedPart === p.id ? ' active' : '');
+                card.innerHTML = `<div class="p-ico">${p.icon}</div><div class="p-name">${p.name}</div>`;
+                card.onclick = () => {
+                    this._blur(card);
+                    CC_BUILDER.setSelectedPart(p.id);
+                    this.renderBuilderCatalog();
+                    this.renderSwatches();
+                    this.refreshBuilderToolbar();
+                    this.updatePartInfo(p.id);
+                    CC_AUDIO.playClick(650);
+                };
+                strip.appendChild(card);
+            }
+        }
+
+        renderSwatches() {
+            const el = document.getElementById('b-swatches');
+            el.innerHTML = '';
+            for (const hex of CC_PARTS.PAINT_PALETTE) {
+                const s = document.createElement('div');
+                s.className = 'b-swatch' + (CC_BUILDER.selectedColor === hex ? ' active' : '');
+                s.style.background = hex;
+                s.onclick = () => { CC_BUILDER.setColor(hex); this.renderSwatches(); CC_AUDIO.playClick(720); };
+                el.appendChild(s);
+            }
+        }
+
+        refreshBuilderToolbar() {
+            const t = CC_BUILDER.tool;
+            document.getElementById('b-tool-place').classList.toggle('cc-btn-on', t === 'place');
+            document.getElementById('b-tool-delete').classList.toggle('cc-btn-on', t === 'delete');
+            document.getElementById('b-tool-paint').classList.toggle('cc-btn-on', t === 'paint');
+            document.getElementById('b-tool-orbit').classList.toggle('cc-btn-on', t === 'orbit');
+            document.getElementById('b-tool-config').classList.toggle('cc-btn-on', t === 'config');
+            const mBtn = document.getElementById('b-mirror');
+            mBtn.textContent = `🪞 Mirror: ${CC_BUILDER.mirrorMode ? 'ON' : 'OFF'} [M]`;
+            mBtn.classList.toggle('cc-btn-on', CC_BUILDER.mirrorMode);
+
+            const isConfig = t === 'config';
+            document.getElementById('b-info-view').classList.toggle('hidden', isConfig);
+            document.getElementById('b-editor-view').classList.toggle('hidden', !isConfig);
+            document.getElementById('b-right-panel').classList.toggle('force-show-mobile', isConfig);
+            if (isConfig) this.renderPartEditor(CC_BUILDER.getSelectedBlock());
+        }
+
+        renderPartEditor(blk) {
+            const nameEl = document.getElementById('be-part-name');
+            const fieldsEl = document.getElementById('be-fields');
+            const actEl = document.getElementById('be-actions');
+            if (!nameEl || !fieldsEl) return;
+
+            if (!blk) {
+                nameEl.textContent = 'Tap any placed part to edit!';
+                fieldsEl.innerHTML = '<div style="font-size:11px;color:var(--text-dim);padding:6px 0;">Select any rocket, weapon, wing, boat hull, sled, or alien part on your craft to tune its power, recoil, fire rate, lift, buoyancy &amp; HP!</div>';
+                actEl.classList.add('hidden');
+                return;
+            }
+
+            const def = CC_PARTS.PARTS[blk.id];
+            nameEl.textContent = `${def ? def.icon : '🔧'} ${def ? def.name : blk.id} (${blk.x},${blk.y},${blk.z})`;
+            actEl.classList.remove('hidden');
+            fieldsEl.innerHTML = '';
+
+            const schema = CC_PARTS.getEditableFields(blk.id);
+            for (const f of schema) {
+                const curVal = (blk.props && blk.props[f.key] !== undefined) ? blk.props[f.key] : f.def;
+                const row = document.createElement('div');
+                row.className = 'be-row';
+                if (f.type === 'select') {
+                    row.innerHTML = `<label><span>${f.label}</span></label>`;
+                    const sel = document.createElement('select');
+                    sel.className = 'be-select';
+                    for (const opt of f.options) {
+                        const o = document.createElement('option');
+                        o.value = opt.value; o.textContent = opt.label;
+                        if (opt.value === curVal) o.selected = true;
+                        sel.appendChild(o);
+                    }
+                    sel.onchange = () => { CC_BUILDER.setBlockProp(f.key, sel.value); CC_AUDIO.playClick(680); };
+                    row.appendChild(sel);
+                } else {
+                    const fmt = v => Number.isInteger(f.step) ? Math.round(v) : Number(v).toFixed(f.step < 0.1 ? 2 : 1);
+                    row.innerHTML = `<label><span>${f.label}</span><strong class="be-val">${fmt(curVal)}</strong></label>`;
+                    const inp = document.createElement('input');
+                    inp.type = 'range';
+                    inp.className = 'be-range';
+                    inp.min = f.min; inp.max = f.max; inp.step = f.step; inp.value = curVal;
+                    const valEl = row.querySelector('.be-val');
+                    inp.oninput = () => {
+                        const nv = parseFloat(inp.value);
+                        valEl.textContent = fmt(nv);
+                        CC_BUILDER.setBlockProp(f.key, nv);
+                    };
+                    row.appendChild(inp);
+                }
+                fieldsEl.appendChild(row);
+            }
+        }
+
+        updateBuilderStats(blocks, mode) {
+            const st = CC_PARTS.analyzeBlueprint(blocks);
+            document.getElementById('bs-count').textContent = `${st.count}/160`;
+            document.getElementById('bs-thrust').textContent = st.thrust;
+            document.getElementById('bs-recoil').textContent = st.recoil;
+            document.getElementById('bs-lift').textContent = st.wings;
+            document.getElementById('bs-float').textContent = st.buoyancy;
+            document.getElementById('bs-speed').textContent = `${st.estSpeed} km/h`;
+            const badges = mode === 'attach' ? ['🚗 STOCK CAR', ...st.badges.filter(b => b !== '🔧 CONTRAPTION')] : st.badges;
+            document.getElementById('b-badges').innerHTML = [...new Set(badges)].map(x => `<span class="b-badge">${x}</span>`).join('');
+        }
+
+        updatePartInfo(partId) {
+            const p = CC_PARTS.PARTS[partId];
+            if (!p) return;
+            document.getElementById('b-pi-name').textContent = `${p.icon} ${p.name}`;
+            document.getElementById('b-pi-desc').textContent = p.desc || '';
+            const tags = [`Mass: ${p.mass}`, `HP: ${p.hp}`];
+            if (p.thrustPower) tags.push(`🚀 Thrust: ${p.thrustPower}`);
+            if (p.recoil) tags.push(`💨 Recoil: ${p.recoil}`);
+            if (p.damage) tags.push(`💥 Dmg: ${p.damage}`);
+            if (p.wingLift) tags.push(`🪽 Lift: ${p.wingLift}`);
+            if (p.buoyancy) tags.push(`🌊 Float: ${p.buoyancy}`);
+            if (p.sledGlide) tags.push(`🛷 Glide: ${p.sledGlide}x`);
+            if (p.antiGrav) tags.push(`🛸 Anti-G: ${Math.round(p.antiGrav * 100)}%`);
+            document.getElementById('b-pi-tags').innerHTML = tags.map(t => `<span class="pi-tag">${t}</span>`).join('');
+        }
+
+        openPresetsModal() {
+            const isAttach = CC_BUILDER.buildMode === 'attach';
+            const list = isAttach ? CC_PARTS.STOCK_ATTACH_PRESETS : CC_PARTS.PRESETS;
+            const grid = document.createElement('div');
+            grid.className = 'cc-preset-grid';
+            for (const pr of list) {
+                const c = document.createElement('button');
+                c.className = 'cc-preset-card';
+                c.innerHTML = `<span class="pr-tag">${pr.tag} • ${pr.blocks.length} parts</span><strong>${pr.name}</strong><p>${pr.desc}</p>`;
+                c.onclick = () => { CC_BUILDER.loadBlocks(pr.blocks, true); CC_AUDIO.playClick(760); this.closeModal(); };
+                grid.appendChild(c);
+            }
+            this._openModal(isAttach ? '🚗 Stock Car Attachment Kits' : '🧱 Brand-New Craft Presets (Cars/Planes/Boats/Sleds/UFOs)', grid);
+        }
+
+        _loadSlots() { try { return JSON.parse(localStorage.getItem(SAVE_KEY) || '[]'); } catch (e) { return []; } }
+        _saveSlots(list) { try { localStorage.setItem(SAVE_KEY, JSON.stringify(list)); } catch (e) {} }
+
+        openSavesModal() {
+            const wrap = document.createElement('div');
+            wrap.innerHTML = `
+                <div class="cc-save-row">
+                    <input class="cc-input" id="save-name-inp" placeholder="Name your build or stock kit..." maxlength="32" />
+                    <button class="cc-btn cc-btn-primary" id="btn-do-save">💾 Save Current</button>
+                </div>
+                <div class="cc-slot-list" id="save-slot-list"></div>
+            `;
+            this._openModal('💾 Saved Builds & Stock Attachment Kits', wrap);
+            const refresh = () => {
+                const slots = this._loadSlots();
+                const el = document.getElementById('save-slot-list');
+                if (!slots.length) { el.innerHTML = '<div style="color:var(--text-dim);font-size:13px;padding:10px;">No saved builds yet!</div>'; return; }
+                el.innerHTML = '';
+                slots.forEach((s, idx) => {
+                    const row = document.createElement('div');
+                    row.className = 'cc-slot-item';
+                    row.innerHTML = `
+                        <div><strong>${s.name}</strong> <small style="color:var(--text-dim)">[${s.mode === 'custom' ? 'Brand-New' : 'Stock Kit'} • ${s.blocks.length} parts]</small></div>
+                        <div style="display:flex;gap:6px;">
+                            <button class="cc-btn cc-btn-on" data-load="${idx}">Load</button>
+                            <button class="cc-btn cc-btn-danger" data-del="${idx}">🗑️</button>
+                        </div>`;
+                    row.querySelector('[data-load]').onclick = () => {
+                        this.cb.switchBuilderMode(s.mode || 'attach');
+                        CC_BUILDER.loadBlocks(s.blocks, true);
+                        this.closeModal();
+                    };
+                    row.querySelector('[data-del]').onclick = () => { slots.splice(idx, 1); this._saveSlots(slots); refresh(); };
+                    el.appendChild(row);
+                });
+            };
+            refresh();
+            document.getElementById('btn-do-save').onclick = () => {
+                const inp = document.getElementById('save-name-inp');
+                const name = (inp.value || '').trim() || ('Build #' + (this._loadSlots().length + 1));
+                const slots = this._loadSlots();
+                slots.unshift({ name, mode: CC_BUILDER.buildMode, blocks: CC_BUILDER.getBlueprint() });
+                this._saveSlots(slots.slice(0, 24));
+                inp.value = '';
+                CC_AUDIO.playClick(820);
+                refresh();
+            };
+        }
+
+        openKeysModal() {
+            const div = document.createElement('div');
+            div.className = 'cc-keys-grid';
+            div.innerHTML = `
+                <div class="cc-key-col">
+                    <h4>🚗 Player 1 (Original + Mod Controls)</h4>
+                    <div class="cc-key-line"><span>Drive / Steer (Original)</span><span class="cc-kbd">W A S D</span></div>
+                    <div class="cc-key-line"><span>Original Garage / Stock Cars</span><span class="cc-kbd">Esc</span></div>
+                    <div class="cc-key-line"><span>Rockets / Jets / Warp Boost</span><span class="cc-kbd">Left Shift</span></div>
+                    <div class="cc-key-line"><span>Fire Weapons (With Recoil!)</span><span class="cc-kbd">F</span></div>
+                    <div class="cc-key-line"><span>Jump Pistons / Drift</span><span class="cc-kbd">Space</span></div>
+                    <div class="cc-key-line"><span>Plane Pitch / Heli Up-Down</span><span class="cc-kbd">Q / E</span></div>
+                    <div class="cc-key-line"><span>Alien Tractor Beam</span><span class="cc-kbd">G</span></div>
+                    <div class="cc-key-line"><span>Rotate Driving Camera 360°</span><span class="cc-kbd">Drag / J-U / Scroll</span></div>
+                    <div class="cc-key-line"><span>Reset Camera Behind Car</span><span class="cc-kbd">C / Double-Click</span></div>
+                    <div class="cc-key-line"><span>Respawn &amp; Repair Parts</span><span class="cc-kbd">R</span></div>
+                </div>
+                <div class="cc-key-col">
+                    <h4 style="color:var(--accent-orange)">🏎️ Player 2 (Original 2P Split-Screen)</h4>
+                    <div class="cc-key-line"><span>Drive / Steer (Original)</span><span class="cc-kbd">Arrow Keys</span></div>
+                    <div class="cc-key-line"><span>Rockets / Jets / Warp Boost</span><span class="cc-kbd">Right Shift / /</span></div>
+                    <div class="cc-key-line"><span>Fire Weapons (With Recoil!)</span><span class="cc-kbd">M / . / RCtrl</span></div>
+                    <div class="cc-key-line"><span>Jump Pistons</span><span class="cc-kbd">,</span></div>
+                    <div class="cc-key-line"><span>Plane Pitch / Heli Up-Down</span><span class="cc-kbd">K / I</span></div>
+                    <div class="cc-key-line"><span>Alien Tractor Beam</span><span class="cc-kbd">L</span></div>
+                    <div class="cc-key-line"><span>Respawn &amp; Repair Parts</span><span class="cc-kbd">Enter</span></div>
+                </div>
+                <div class="cc-key-col" style="grid-column: 1 / -1;">
+                    <h4 style="color:var(--accent-gold)">🔧 Full-Screen Builder (Attach to Stock Car OR Brand-New Craft)</h4>
+                    <div class="cc-key-line"><span>Open / Launch Full-Screen Builder</span><span class="cc-kbd">B</span></div>
+                    <div class="cc-key-line"><span>Place / Delete / Paint / Orbit / Edit Part</span><span class="cc-kbd">1 / 2 / 3 / 4 / 5</span></div>
+                    <div class="cc-key-line"><span>Rotate Part (Yaw / Pitch / Roll)</span><span class="cc-kbd">R / T / Y</span></div>
+                    <div class="cc-key-line"><span>Toggle Mirror Symmetry</span><span class="cc-kbd">M</span></div>
+                </div>
+            `;
+            this._openModal('⌨️ Controls (Original Game + Mod Parts)', div);
+        }
+
+        _openModal(title, node) {
+            document.getElementById('cc-modal-title').textContent = title;
+            const b = document.getElementById('cc-modal-body');
+            b.innerHTML = '';
+            b.appendChild(node);
+            document.getElementById('cc-modal-backdrop').classList.remove('hidden');
+        }
+
+        closeModal() {
+            document.getElementById('cc-modal-backdrop').classList.add('hidden');
+        }
+    }
+
+    window.CC_MOD_UI = new CCModUI();
+})();
