@@ -86,7 +86,7 @@
             this.frozenVehicles = [];
 
             // Mod gameplay toggles
-            this.naturalDestruction = true;
+            this.naturalDestruction = false;
             this.pvpMode = false;
             this.hidePieces = false;
             this.pvpScores = [0, 0];
@@ -127,8 +127,10 @@
             // Combat & Debris
             this.projectiles = [];
             this.debris = [];
+            this.pendingDebris = [];
             this.effects = [];
             this.keys = {};
+            this._lastErrLog = 0;
 
             // Free 360 Driving Camera Orbit state (per viewport: 0 = 1P/Left, 1 = Right Split)
             this.camOrbit = [
@@ -185,7 +187,17 @@
             this._bindDrivingCameraControls();
             this._bindKeys();
             this._suppressPopups();
-            app.on('update', dt => this._update(dt));
+            app.on('update', dt => {
+                try {
+                    this._update(dt);
+                } catch (err) {
+                    const now = performance.now();
+                    if (now - this._lastErrLog > 3000) {
+                        this._lastErrLog = now;
+                        console.warn('[CCMod] Recovered from update error:', err);
+                    }
+                }
+            });
         }
 
         // ==================== FULL ORIGINAL KEYBOARD REMAPPING BRIDGE ====================
@@ -304,7 +316,7 @@
             const origUpdatePose = scriptType.prototype.updatePose;
             scriptType.prototype.updatePose = function (dt) {
                 const car = this.carEntity;
-                if (!car || self.builderOpen) {
+                if (!car || car._destroyed || self.builderOpen) {
                     return origUpdatePose.call(this, dt);
                 }
                 // Determine viewport slot (0 = main / left split, 1 = right split)
@@ -316,28 +328,35 @@
                     return origUpdatePose.call(this, dt);
                 }
 
-                // Compute smooth 360 orbit camera centered on the car!
-                // Base heading follows car's forward (+Z on Default Car), plus player's free yaw & pitch!
-                const carPos = car.getPosition();
-                const carFwd = car.forward.clone().mulScalar(-1);
-                const baseYaw = Math.atan2(-carFwd.x, -carFwd.z) * (180 / Math.PI);
-                const totalYawRad = (baseYaw + orb.yaw) * (Math.PI / 180);
-                const pitchRad = pc.math.clamp(orb.pitch, -12, 78) * (Math.PI / 180);
-                const dist = pc.math.clamp(orb.dist, 3.2, 26);
+                try {
+                    // Compute smooth 360 orbit camera centered on the car!
+                    // Base heading follows car's forward (+Z on Default Car), plus player's free yaw & pitch!
+                    const carPos = car.getPosition();
+                    if (!isFinite(carPos.x) || !isFinite(carPos.y) || !isFinite(carPos.z)) {
+                        return origUpdatePose.call(this, dt);
+                    }
+                    const carFwd = car.forward.clone().mulScalar(-1);
+                    const baseYaw = Math.atan2(-carFwd.x, -carFwd.z) * (180 / Math.PI);
+                    const totalYawRad = (baseYaw + orb.yaw) * (Math.PI / 180);
+                    const pitchRad = pc.math.clamp(orb.pitch, -12, 78) * (Math.PI / 180);
+                    const dist = pc.math.clamp(orb.dist, 3.2, 26);
 
-                // Offset behind & around car
-                const ox = Math.sin(totalYawRad) * Math.cos(pitchRad) * dist;
-                const oy = Math.sin(pitchRad) * dist + 1.5;
-                const oz = Math.cos(totalYawRad) * Math.cos(pitchRad) * dist;
+                    // Offset behind & around car
+                    const ox = Math.sin(totalYawRad) * Math.cos(pitchRad) * dist;
+                    const oy = Math.sin(pitchRad) * dist + 1.5;
+                    const oz = Math.cos(totalYawRad) * Math.cos(pitchRad) * dist;
 
-                const desiredPos = new pc.Vec3(carPos.x + ox, carPos.y + oy, carPos.z + oz);
-                const waterY = this._getWaterY();
-                if (desiredPos.y < waterY + 0.8) desiredPos.y = waterY + 0.8;
+                    const desiredPos = new pc.Vec3(carPos.x + ox, carPos.y + oy, carPos.z + oz);
+                    const waterY = self._getWaterY();
+                    if (desiredPos.y < waterY + 0.8) desiredPos.y = waterY + 0.8;
 
-                const curPos = this.entity.getPosition();
-                curPos.lerp(curPos, desiredPos, Math.min(1, dt * 16));
-                this.entity.setPosition(curPos);
-                this.entity.lookAt(carPos.x, carPos.y + 1.25, carPos.z);
+                    const curPos = this.entity.getPosition();
+                    curPos.lerp(curPos, desiredPos, Math.min(1, Math.max(0.016, dt || 0.016) * 16));
+                    this.entity.setPosition(curPos);
+                    this.entity.lookAt(carPos.x, carPos.y + 1.25, carPos.z);
+                } catch (e) {
+                    return origUpdatePose.call(this, dt);
+                }
             };
         }
 
@@ -764,21 +783,24 @@
         }
 
         _syncPhysicsMass(st, force = false) {
+            let inertia = null;
             try {
-                const rb = st.entity && st.entity.rigidbody;
-                const body = rb && rb.body;
+                if (!st || !st.entity || st.entity._destroyed || !st.entity.enabled) return;
+                if (!st.veh || st.veh.isAlive === false) return;
+                const rb = st.entity.rigidbody;
+                const body = rb && rb.enabled && rb.body;
                 if (!rb || !body || typeof Ammo === 'undefined') return;
                 const ratio = pc.math.clamp(st.stats.massRatio || 1, 0.22, 10.0);
                 const targetMass = Math.max(40, (st.baseRbMass || 200) * ratio);
+                if (!isFinite(targetMass) || targetMass <= 0) return;
                 if (!force && Math.abs((st.appliedRbMass || 0) - targetMass) < 1 && st.baseWheelParams) return;
                 st.appliedRbMass = targetMass;
 
                 // Update Ammo.js body mass & inertia IN-PLACE (keeps btRaycastVehicle attached cleanly!)
-                const inertia = new Ammo.btVector3(0, 0, 0);
+                inertia = new Ammo.btVector3(0, 0, 0);
                 body.getCollisionShape().calculateLocalInertia(targetMass, inertia);
                 body.setMassProps(targetMass, inertia);
                 body.updateInertiaTensor();
-                Ammo.destroy(inertia);
                 rb._mass = targetMass;
 
                 // Scale wheel suspension proportionally so dense heavy builds squat visibly without bottoming out,
@@ -811,48 +833,58 @@
                         }
                     }
                 }
-            } catch (e) {}
+            } catch (e) {} finally {
+                if (inertia) { try { Ammo.destroy(inertia); } catch (e) {} }
+            }
         }
 
         // ==================== NATURAL DESTRUCTION & PVP DAMAGE ====================
         _onVehicleContact(st, result) {
-            if (this.builderOpen || st.damageCooldown > 0 || !st.veh || st.veh.isAlive === false) return;
-            const other = result.other;
-            if (!other) return;
+            try {
+                if (this.builderOpen || !st || st.damageCooldown > 0) return;
+                if (!st.entity || st.entity._destroyed || !st.entity.rigidbody || !st.entity.rigidbody.body) return;
+                if (!st.veh || st.veh.isAlive === false) return;
+                const other = result && result.other;
+                if (!other || other._destroyed) return;
 
-            const otherSt = this.vehicleMap.get(other);
-            const myVel = st.entity.rigidbody.linearVelocity;
-            const otherVel = other.rigidbody ? other.rigidbody.linearVelocity : pc.Vec3.ZERO;
-            const relSpeed = myVel.clone().sub(otherVel).length();
-            const pt = (result.contacts && result.contacts[0]) ? result.contacts[0].point : st.entity.getPosition();
-            const myMassFactor = Math.pow(st.stats.massRatio || 1, 0.75);
+                const otherSt = this.vehicleMap.get(other);
+                const myVel = st.entity.rigidbody.linearVelocity;
+                const otherVel = (other.rigidbody && other.rigidbody.body) ? other.rigidbody.linearVelocity : pc.Vec3.ZERO;
+                if (!myVel || !isFinite(myVel.x) || !isFinite(myVel.y) || !isFinite(myVel.z)) return;
+                const relSpeed = myVel.clone().sub(otherVel).length();
+                if (!isFinite(relSpeed)) return;
+                const pt = (result.contacts && result.contacts[0]) ? result.contacts[0].point : st.entity.getPosition();
+                const myMassFactor = Math.pow(st.stats.massRatio || 1, 0.75);
 
-            // High-density kinetic smash on dynamic map props (bowling pins, cones, soccer ball, crates!)
-            if (!otherSt && other.rigidbody && other.rigidbody.type === 'dynamic' && relSpeed > 6 && myMassFactor > 1.15) {
-                const pushDir = other.getPosition().clone().sub(st.entity.getPosition());
-                if (pushDir.lengthSq() > 0.001) {
-                    pushDir.normalize();
-                    pushDir.y += 0.25;
-                    const ov = other.rigidbody.linearVelocity.clone();
-                    ov.add(pushDir.mulScalar(Math.min(65, relSpeed * 0.45 * (myMassFactor - 1))));
-                    other.rigidbody.linearVelocity = ov;
+                // High-density kinetic smash on dynamic map props (bowling pins, cones, soccer ball, crates!)
+                if (!otherSt && other.rigidbody && other.rigidbody.body && other.rigidbody.type === 'dynamic' && relSpeed > 6 && myMassFactor > 1.15) {
+                    const pushDir = other.getPosition().clone().sub(st.entity.getPosition());
+                    if (pushDir.lengthSq() > 1e-4) {
+                        pushDir.normalize();
+                        pushDir.y += 0.25;
+                        const ov = other.rigidbody.linearVelocity.clone();
+                        ov.add(pushDir.mulScalar(Math.min(65, relSpeed * 0.45 * (myMassFactor - 1))));
+                        if (isFinite(ov.x) && isFinite(ov.y) && isFinite(ov.z)) {
+                            other.rigidbody.linearVelocity = ov;
+                        }
+                    }
                 }
-            }
 
-            // PvP Ramming Damage & Momentum Knockback (denser/heavier builds crush lighter ones!)
-            if (otherSt && this.pvpMode && relSpeed > 12) {
-                const dmg = (relSpeed * 1.6 + (st.stats.ramPower || 0)) * myMassFactor;
-                this._applyDamage(otherSt, pt, dmg, st, true);
-            }
-
-            // Natural Destruction on Hard Crash!
-            if (this.naturalDestruction && relSpeed > 23) {
-                const normal = (result.contacts && result.contacts[0]) ? result.contacts[0].normal : pc.Vec3.UP;
-                const slam = Math.abs(myVel.clone().sub(otherVel).dot(normal));
-                if (slam > 20) {
-                    this._applyDamage(st, pt, (slam - 18) * 3.6, otherSt || null, false);
+                // PvP Ramming Damage & Momentum Knockback (denser/heavier builds crush lighter ones!)
+                if (otherSt && this.pvpMode && relSpeed > 12) {
+                    const dmg = (relSpeed * 1.6 + (st.stats.ramPower || 0)) * myMassFactor;
+                    this._applyDamage(otherSt, pt, dmg, st, true);
                 }
-            }
+
+                // Natural Destruction on Hard Crash!
+                if (this.naturalDestruction && relSpeed > 23) {
+                    const normal = (result.contacts && result.contacts[0]) ? result.contacts[0].normal : pc.Vec3.UP;
+                    const slam = Math.abs(myVel.clone().sub(otherVel).dot(normal));
+                    if (slam > 20) {
+                        this._applyDamage(st, pt, (slam - 18) * 3.6, otherSt || null, false);
+                    }
+                }
+            } catch (e) {}
         }
 
         _applyDamage(st, worldPt, damage, attackerSt, isPvp) {
@@ -926,8 +958,11 @@
             const vel = st.entity.rigidbody ? st.entity.rigidbody.linearVelocity.clone() : new pc.Vec3();
             blk.vis.enabled = false;
 
-            // Spawn flying physical debris piece with real density/mass!
-            this._spawnBlockDebris(blk.id, blk.color, wp, wr, vel, blastOrigin, blk.def.mass);
+            // Defer physical rigidbody debris spawn until AFTER Ammo's physics step!
+            // (Adding rigidbodies directly inside an Ammo contact callback can corrupt Bullet's manifold loop & crash WASM!)
+            if (this.pendingDebris.length < 24) {
+                this.pendingDebris.push({ partId: blk.id, color: blk.color, pos: wp, rot: wr, initVel: vel, blastOrigin: blastOrigin ? blastOrigin.clone() : null, partMass: blk.def.mass });
+            }
             this.spawnEffect(wp, '#ff9f43', 0.35, 1.6, 0.24);
             CC_AUDIO.playBreakPart();
 
@@ -938,7 +973,8 @@
         }
 
         _spawnBlockDebris(partId, color, pos, rot, initVel, blastOrigin, partMass = 1.0) {
-            while (this.debris.length > 42) {
+            if (!pos || !isFinite(pos.x) || !isFinite(pos.y) || !isFinite(pos.z)) return;
+            while (this.debris.length > 32) {
                 const old = this.debris.shift();
                 if (old.entity && !old.entity._destroyed) old.entity.destroy();
             }
@@ -953,16 +989,24 @@
             e.addComponent('rigidbody', { type: 'dynamic', mass: debMass, friction: 0.45, restitution: debMass > 8 ? 0.25 : 0.55 });
             this.app.root.addChild(e);
             const kickScale = 12 / Math.pow(Math.max(0.3, partMass || 1), 0.4);
-            const kick = blastOrigin ? pos.clone().sub(blastOrigin).normalize().mulScalar(kickScale) : new pc.Vec3(0, 6, 0);
-            const v = initVel.clone().add(kick);
+            let kick = new pc.Vec3(0, 6, 0);
+            if (blastOrigin) {
+                const diff = pos.clone().sub(blastOrigin);
+                if (diff.lengthSq() > 1e-4) kick = diff.normalize().mulScalar(kickScale);
+            }
+            const v = (initVel && isFinite(initVel.x)) ? initVel.clone().add(kick) : kick;
             v.x += (Math.random() - 0.5) * 10; v.y += 4 + Math.random() * 7; v.z += (Math.random() - 0.5) * 10;
-            e.rigidbody.linearVelocity = v;
-            e.rigidbody.angularVelocity = new pc.Vec3((Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14);
+            if (e.rigidbody && e.rigidbody.body && isFinite(v.x) && isFinite(v.y) && isFinite(v.z)) {
+                e.rigidbody.linearVelocity = v;
+                e.rigidbody.angularVelocity = new pc.Vec3((Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14);
+            }
             this.debris.push({ entity: e, life: 8.5 });
         }
 
         _spawnStockDebris(pos, rot, initVel, blastOrigin) {
-            this._spawnBlockDebris('chassis_block', '#ff7b29', pos, rot, initVel, blastOrigin);
+            if (this.pendingDebris.length < 24) {
+                this.pendingDebris.push({ partId: 'chassis_block', color: '#ff7b29', pos, rot, initVel: initVel ? initVel.clone() : new pc.Vec3(), blastOrigin: blastOrigin ? blastOrigin.clone() : null, partMass: 1.5 });
+            }
             this.spawnEffect(pos, '#ff9f43', 0.35, 1.5, 0.22);
             CC_AUDIO.playBreakPart();
         }
@@ -997,6 +1041,11 @@
 
         // ==================== WEAPONS, RECOIL & EXPLOSIONS ====================
         spawnEffect(pos, color, startScale, endScale, duration = 0.32) {
+            if (!pos || !isFinite(pos.x) || !isFinite(pos.y) || !isFinite(pos.z)) return;
+            while (this.effects.length >= 80) {
+                const old = this.effects.shift();
+                if (old && old.entity && !old.entity._destroyed) old.entity.destroy();
+            }
             const e = new pc.Entity('ModFX');
             e.setPosition(pos);
             e.addComponent('render', { type: 'sphere', castShadows: false, receiveShadows: false });
@@ -1008,6 +1057,11 @@
         }
 
         _spawnProjectile(ownerSt, def, origin, dir) {
+            if (!origin || !isFinite(origin.x) || !dir || dir.lengthSq() < 1e-6) return;
+            while (this.projectiles.length >= 70) {
+                const old = this.projectiles.shift();
+                if (old && old.entity && !old.entity._destroyed) old.entity.destroy();
+            }
             const e = new pc.Entity('ModProj_' + def.id);
             e.setPosition(origin);
             const s = (def.projScale || 0.35) * 0.85;
@@ -1066,13 +1120,14 @@
 
         // ==================== MAIN PHYSICS & PROPULSION UPDATE PER LIVE VEHICLE ====================
         _updateVehicleMod(st, dt) {
-            if (!st || !st.entity || st.entity._destroyed || !st.entity.rigidbody || st.veh.isAlive === false) return;
+            if (!st || !st.entity || st.entity._destroyed || !st.entity.rigidbody || !st.entity.rigidbody.body || st.veh.isAlive === false) return;
             if (st.damageCooldown > 0) st.damageCooldown -= dt;
             if (st.jumpCooldown > 0) st.jumpCooldown -= dt;
             if (st.koCooldown > 0) st.koCooldown -= dt;
 
             const rb = st.entity.rigidbody;
             const pos = st.entity.getPosition();
+            if (!isFinite(pos.x) || !isFinite(pos.y) || !isFinite(pos.z)) return;
             const rot = st.entity.getRotation();
             // Original Default Car forward is +Z (`entity.forward.clone().mulScalar(-1)`!)
             const forward = st.entity.forward.clone().mulScalar(-1);
@@ -1080,10 +1135,12 @@
             const up = st.entity.up.clone();
             const vel = rb.linearVelocity.clone();
             const angVel = rb.angularVelocity.clone();
+            if (!isFinite(vel.x) || !isFinite(vel.y) || !isFinite(vel.z)) vel.set(0, 0, 0);
+            if (!isFinite(angVel.x) || !isFinite(angVel.y) || !isFinite(angVel.z)) angVel.set(0, 0, 0);
 
             // Velocity-drop natural crash backup
             const dv = vel.clone().sub(st.prevVel).length();
-            if (this.naturalDestruction && st.damageCooldown <= 0 && dv > 35) {
+            if (this.naturalDestruction && st.damageCooldown <= 0 && dv > 35 && st.prevVel.lengthSq() > 1e-4) {
                 this._applyDamage(st, pos.clone().add(st.prevVel.clone().normalize().mulScalar(1.6)), (dv - 28) * 3.0, null, false);
             }
             st.prevVel.copy(vel);
@@ -1392,9 +1449,11 @@
                     if (hoverOn) {
                         const bp = b.vis.getPosition();
                         let gY = -999;
-                        if (rbSys) {
-                            const hits = rbSys.raycastAll(bp, bp.clone().add(new pc.Vec3(0, -(d.hoverHeight + 2.5), 0)));
-                            for (const h of hits) if (h && h.entity && h.entity !== st.entity && h.point.y > gY) gY = h.point.y;
+                        if (rbSys && isFinite(bp.x) && isFinite(bp.y) && isFinite(bp.z) && d.hoverHeight > 0.1) {
+                            try {
+                                const hits = rbSys.raycastAll(bp, bp.clone().add(new pc.Vec3(0, -(d.hoverHeight + 2.5), 0)));
+                                for (const h of hits) if (h && h.entity && h.entity !== st.entity && h.point.y > gY) gY = h.point.y;
+                            } catch (e) {}
                         }
                         const sY = Math.max(gY, waterY);
                         const clear = bp.y - sY;
@@ -1460,7 +1519,11 @@
                 }
             }
 
+            // Guard against NaN / Infinity / extreme angular speeds that crash Ammo.js WASM!
+            if (!isFinite(vel.x) || !isFinite(vel.y) || !isFinite(vel.z)) vel.set(0, 0, 0);
+            if (!isFinite(angVel.x) || !isFinite(angVel.y) || !isFinite(angVel.z)) angVel.set(0, 0, 0);
             if (vel.length() > 750) vel.normalize().mulScalar(750);
+            if (angVel.length() > 28) angVel.normalize().mulScalar(28);
             rb.linearVelocity = vel;
             rb.angularVelocity = angVel;
         }
@@ -1639,7 +1702,7 @@
 
             // Restore frozen positions & apply new attachments/custom builds!
             for (const f of this.frozenVehicles) {
-                if (f.rb && f.rb.entity && !f.rb.entity._destroyed) {
+                if (f.rb && f.rb.enabled && f.rb.body && f.rb.entity && !f.rb.entity._destroyed && f.rb.entity.enabled) {
                     const eu = f.rb.entity.getEulerAngles().clone();
                     f.rb.teleport(f.pos, eu);
                     f.rb.linearVelocity = new pc.Vec3(0, 0, 0);
@@ -1818,7 +1881,7 @@
                 CC_BUILDER.update(dt);
                 // Keep live vehicles pinned while building
                 for (const f of this.frozenVehicles) {
-                    if (f.rb && f.rb.entity && !f.rb.entity._destroyed) {
+                    if (f.rb && f.rb.enabled && f.rb.body && f.rb.entity && !f.rb.entity._destroyed && f.rb.entity.enabled) {
                         f.rb.linearVelocity = new pc.Vec3(0, 0, 0);
                         f.rb.angularVelocity = new pc.Vec3(0, 0, 0);
                     }
@@ -1853,6 +1916,14 @@
                 this._updateVehicleMod(st, dt);
             }
 
+            // Spawn any deferred rigidbody debris safely OUTSIDE Ammo's physics contact step!
+            if (this.pendingDebris.length) {
+                const batch = this.pendingDebris.splice(0, this.pendingDebris.length);
+                for (const d of batch) {
+                    this._spawnBlockDebris(d.partId, d.color, d.pos, d.rot, d.initVel, d.blastOrigin, d.partMass);
+                }
+            }
+
             this._updateProjectilesAndDebris(dt);
             if (window.CC_MOD_UI) CC_MOD_UI.updateTelemetry(dt, this.orderedVehicles);
         }
@@ -1862,7 +1933,7 @@
             for (let i = this.projectiles.length - 1; i >= 0; i--) {
                 const p = this.projectiles[i];
                 p.life -= dt;
-                if (p.life <= 0 || !p.entity || p.entity._destroyed) {
+                if (p.life <= 0 || !p.entity || p.entity._destroyed || !isFinite(p.pos.x) || !isFinite(p.vel.x)) {
                     if (p.entity && !p.entity._destroyed) p.entity.destroy();
                     this.projectiles.splice(i, 1);
                     continue;
@@ -1880,20 +1951,22 @@
                         break;
                     }
                 }
-                // World raycast ignoring shooter
-                if (!hit && rbSys) {
-                    const hits = rbSys.raycastAll(p.pos, nextPos);
-                    let best = null, bd = 1e9;
-                    for (const h of hits) {
-                        if (!h || !h.entity) continue;
-                        if (p.owner && h.entity === p.owner.entity) continue;
-                        const d = h.point.distance(p.pos);
-                        if (d < bd) { bd = d; best = h; }
-                    }
-                    if (best) {
-                        hit = true;
-                        this.explodeAt(best.point, p.def.blastRadius || 2.0, p.def.damage || 25, p.owner, p.color);
-                    }
+                // World raycast ignoring shooter (guard against zero-length ray which can crash Ammo.js!)
+                if (!hit && rbSys && p.pos.distanceSq(nextPos) > 1e-6 && isFinite(nextPos.x) && isFinite(nextPos.y) && isFinite(nextPos.z)) {
+                    try {
+                        const hits = rbSys.raycastAll(p.pos, nextPos);
+                        let best = null, bd = 1e9;
+                        for (const h of hits) {
+                            if (!h || !h.entity) continue;
+                            if (p.owner && h.entity === p.owner.entity) continue;
+                            const d = h.point.distance(p.pos);
+                            if (d < bd) { bd = d; best = h; }
+                        }
+                        if (best) {
+                            hit = true;
+                            this.explodeAt(best.point, p.def.blastRadius || 2.0, p.def.damage || 25, p.owner, p.color);
+                        }
+                    } catch (e) {}
                 }
                 if (hit) {
                     p.entity.destroy();

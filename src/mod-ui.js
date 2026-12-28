@@ -102,7 +102,7 @@
                 <div id="cc-mod-bar">
                     <button class="cc-btn cc-btn-builder" id="m-btn-builder">🔧 Builder [B]</button>
                     <button class="cc-btn cc-btn-hacks" id="m-btn-hacks">⚡ Hacks</button>
-                    <button class="cc-btn cc-btn-on" id="m-btn-destruct">💥 Destruct: ON</button>
+                    <button class="cc-btn" id="m-btn-destruct">💥 Destruct: OFF</button>
                     <button class="cc-btn" id="m-btn-pvp">⚔️ PvP: OFF</button>
                     <button class="cc-btn" id="m-btn-hide-parts" title="Hide or Show attached pieces while driving">👁️ Pieces</button>
                     <button class="cc-btn" id="m-btn-repair" title="Repair broken parts">🔄</button>
@@ -445,13 +445,14 @@
             const pill = document.getElementById('cc-mod-pill');
             if (!pill) return;
             const p1 = liveVehicles[0];
-            if (!p1 || !p1.entity || !p1.entity.rigidbody) {
+            if (!p1 || !p1.entity || p1.entity._destroyed || !p1.entity.rigidbody || !p1.entity.rigidbody.body) {
                 pill.classList.add('hidden');
                 return;
             }
             pill.classList.remove('hidden');
             const cfg = CC_MOD.playerConfigs[0];
-            const spd = Math.round(p1.entity.rigidbody.linearVelocity.length() * 3.6);
+            const lv = p1.entity.rigidbody.linearVelocity;
+            const spd = (lv && isFinite(lv.x) && isFinite(lv.y) && isFinite(lv.z)) ? Math.round(lv.length() * 3.6) : 0;
             document.getElementById('mp-mode').textContent = cfg.mode === 'custom' ? '🧱 CUSTOM CRAFT' : '🚗 STOCK + PARTS';
             document.getElementById('mp-parts').textContent = `Parts: ${p1.stats.activeParts}/${p1.blocks.length}`;
             const spdEl = document.getElementById('mp-speed');
