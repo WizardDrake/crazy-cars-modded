@@ -6,6 +6,7 @@
 
     const CATEGORIES = [
         { id: 'core', name: 'Core & Body', icon: '🧱', color: '#4da6ff' },
+        { id: 'shapes', name: 'Shapes & Slopes', icon: '📐', color: '#74b9ff' },
         { id: 'wheels', name: 'Wheels', icon: '🛞', color: '#ff9f43' },
         { id: 'sled', name: 'Sleds & Snow', icon: '🛷', color: '#70e1ff' },
         { id: 'plane', name: 'Planes & Aero', icon: '✈️', color: '#a29bfe' },
@@ -34,20 +35,108 @@
             mass: 3.0, hp: 180, defaultColor: '#e84118', isCore: true, drag: 0.04,
             desc: 'Command seat with roll cage & dashboard. Required core block!'
         },
+        crash_dummy_seat: {
+            id: 'crash_dummy_seat', name: 'Crash Dummy Chair', cat: 'core', icon: '🪆',
+            mass: 1.8, hp: 140, defaultColor: '#fbc531', isDummySeat: true,
+            seatbelt: false, ejectForce: 26, drag: 0.04,
+            desc: 'Ragdoll crash-test dummy in a chair! Flies out on hard crashes unless Attached in Edit Part [5]!'
+        },
         chassis_block: {
-            id: 'chassis_block', name: 'Steel Block', cat: 'core', icon: '🟦',
+            id: 'chassis_block', name: 'Clean Block', cat: 'core', icon: '🟦',
             mass: 1.2, hp: 90, defaultColor: '#00a8ff', drag: 0.04,
-            desc: 'Lightweight bolted chassis block for building frames.'
+            desc: 'Solid smooth chassis block with no markings or designs.'
         },
         wedge_block: {
-            id: 'wedge_block', name: 'Aero Wedge', cat: 'core', icon: '📐',
+            id: 'wedge_block', name: 'Clean 45° Wedge', cat: 'core', icon: '📐',
             mass: 0.9, hp: 80, defaultColor: '#00a8ff', drag: 0.015, downforce: 0.25,
-            desc: 'Sleek aerodynamic slope. Cuts air drag and slices ramps.'
+            desc: 'Smooth solid 45-degree wedge with no markings. Cuts air drag!'
         },
         half_slab: {
-            id: 'half_slab', name: 'Light Frame Plate', cat: 'core', icon: '➖',
+            id: 'half_slab', name: 'Clean Half Block', cat: 'core', icon: '➖',
             mass: 0.5, hp: 55, defaultColor: '#dcdde1', drag: 0.02,
-            desc: 'Ultra-lightweight flat deck plate for ultralight flyers & racers.'
+            desc: 'Smooth solid half-height block for flat decks & sleek trim.'
+        },
+
+        // ==================== CLEAN SHAPES & SLOPES (NO DESIGNS!) ====================
+        clean_block: {
+            id: 'clean_block', name: 'Solid Cube', cat: 'shapes', icon: '⬜',
+            mass: 1.0, hp: 90, defaultColor: '#f5f6fa', drag: 0.04,
+            desc: 'Pure solid 1×1×1 cube with zero markings or stripes.'
+        },
+        clean_half_block: {
+            id: 'clean_half_block', name: 'Half Slab', cat: 'shapes', icon: '▬',
+            mass: 0.5, hp: 60, defaultColor: '#f5f6fa', drag: 0.02,
+            desc: 'Clean solid 1×0.5×1 half block for hoods, roofs & floors.'
+        },
+        clean_quarter_plate: {
+            id: 'clean_quarter_plate', name: 'Thin Panel', cat: 'shapes', icon: '━',
+            mass: 0.25, hp: 45, defaultColor: '#f5f6fa', drag: 0.012,
+            desc: 'Ultra-thin 1×0.2×1 solid body panel for sleek bodywork.'
+        },
+        clean_wedge: {
+            id: 'clean_wedge', name: '45° Wedge', cat: 'shapes', icon: '📐',
+            mass: 0.75, hp: 80, defaultColor: '#f5f6fa', drag: 0.015, downforce: 0.2,
+            desc: 'True smooth triangular 45° wedge with no markings.'
+        },
+        clean_slope_2: {
+            id: 'clean_slope_2', name: 'Long Slope (2×1)', cat: 'shapes', icon: '◣',
+            mass: 1.1, hp: 95, defaultColor: '#f5f6fa', drag: 0.01, downforce: 0.35,
+            desc: 'Sleek 2-block-long 26° car hood & windshield slope.'
+        },
+        clean_slope_3: {
+            id: 'clean_slope_3', name: 'Aero Slope (3×1)', cat: 'shapes', icon: '🏎️',
+            mass: 1.4, hp: 110, defaultColor: '#f5f6fa', drag: 0.008, downforce: 0.5,
+            desc: 'Ultra-sleek 3-block-long 18° supercar nose & fastback slope.'
+        },
+        clean_slope_low: {
+            id: 'clean_slope_low', name: 'Half Wedge', cat: 'shapes', icon: '◢',
+            mass: 0.45, hp: 55, defaultColor: '#f5f6fa', drag: 0.012, downforce: 0.15,
+            desc: 'Low-profile 1×0.5×1 gentle ramp for splitters & spoilers.'
+        },
+        clean_wedge_corner: {
+            id: 'clean_wedge_corner', name: 'Outer Corner Wedge', cat: 'shapes', icon: '🔺',
+            mass: 0.55, hp: 70, defaultColor: '#f5f6fa', drag: 0.012,
+            desc: 'Smooth outer triangular corner to cleanly join two 45° wedges.'
+        },
+        clean_inner_corner: {
+            id: 'clean_inner_corner', name: 'Inner Corner Wedge', cat: 'shapes', icon: '🔻',
+            mass: 0.85, hp: 85, defaultColor: '#f5f6fa', drag: 0.018,
+            desc: 'Smooth concave corner block that bridges inside wedge joints.'
+        },
+        clean_bevel_corner: {
+            id: 'clean_bevel_corner', name: 'Vertical Corner', cat: 'shapes', icon: '◤',
+            mass: 0.6, hp: 75, defaultColor: '#f5f6fa', drag: 0.015,
+            desc: 'Vertical 45° diagonal bevel for tapered noses & angled sides.'
+        },
+        clean_pyramid: {
+            id: 'clean_pyramid', name: 'Solid Pyramid', cat: 'shapes', icon: '▲',
+            mass: 0.55, hp: 70, defaultColor: '#f5f6fa', drag: 0.012,
+            desc: 'Clean 4-sided pointed pyramid for sleek nose tips & spikes.'
+        },
+        clean_cylinder: {
+            id: 'clean_cylinder', name: 'Smooth Cylinder', cat: 'shapes', icon: '🛢️',
+            mass: 0.8, hp: 85, defaultColor: '#f5f6fa', drag: 0.02,
+            desc: 'Clean solid round cylinder for fuselages, pipes & bumpers.'
+        },
+        clean_half_cyl: {
+            id: 'clean_half_cyl', name: 'Rounded Edge', cat: 'shapes', icon: '🌓',
+            mass: 0.55, hp: 70, defaultColor: '#f5f6fa', drag: 0.015,
+            desc: 'Smooth curved half-cylinder for rounded fenders & roof edges.'
+        },
+        clean_sphere: {
+            id: 'clean_sphere', name: 'Smooth Sphere', cat: 'shapes', icon: '⚪',
+            mass: 0.7, hp: 75, defaultColor: '#f5f6fa', drag: 0.015,
+            desc: 'Clean solid sphere for domes, turrets & rounded noses.'
+        },
+        clean_cone: {
+            id: 'clean_cone', name: 'Smooth Cone', cat: 'shapes', icon: '🗼',
+            mass: 0.5, hp: 65, defaultColor: '#f5f6fa', drag: 0.01,
+            desc: 'Clean smooth nose cone for rockets, jets & race cars.'
+        },
+        clean_beam: {
+            id: 'clean_beam', name: 'Clean Strut / Rod', cat: 'shapes', icon: '│',
+            mass: 0.3, hp: 65, defaultColor: '#f5f6fa', drag: 0.008,
+            desc: 'Slim 0.28×1×0.28 solid pillar for roll cages, struts & frames.'
         },
         armored_block: {
             id: 'armored_block', name: 'Titanium Armor', cat: 'core', icon: '🛡️',
@@ -433,6 +522,141 @@
         return m;
     }
 
+    // ==================== CUSTOM CLEAN TRIANGULAR SHAPE MESHES ====================
+    const shapeMeshCache = new Map();
+
+    function createTriMesh(triList) {
+        const app = pc.Application.getApplication();
+        if (!app || !app.graphicsDevice) return null;
+        const pos = new Float32Array(triList.length * 9);
+        const norm = new Float32Array(triList.length * 9);
+        for (let i = 0; i < triList.length; i++) {
+            const [a, b, c] = triList[i];
+            const base = i * 9;
+            pos[base] = a[0]; pos[base + 1] = a[1]; pos[base + 2] = a[2];
+            pos[base + 3] = b[0]; pos[base + 4] = b[1]; pos[base + 5] = b[2];
+            pos[base + 6] = c[0]; pos[base + 7] = c[1]; pos[base + 8] = c[2];
+            const abx = b[0] - a[0], aby = b[1] - a[1], abz = b[2] - a[2];
+            const acx = c[0] - a[0], acy = c[1] - a[1], acz = c[2] - a[2];
+            let nx = aby * acz - abz * acy;
+            let ny = abz * acx - abx * acz;
+            let nz = abx * acy - aby * acx;
+            const l = Math.hypot(nx, ny, nz) || 1;
+            nx /= l; ny /= l; nz /= l;
+            norm[base] = norm[base + 3] = norm[base + 6] = nx;
+            norm[base + 1] = norm[base + 4] = norm[base + 7] = ny;
+            norm[base + 2] = norm[base + 5] = norm[base + 8] = nz;
+        }
+        return pc.createMesh(app.graphicsDevice, pos, { normals: norm });
+    }
+
+    function quad(a, b, c, d) { return [[a, b, c], [a, c, d]]; }
+
+    function getCleanShapeMesh(shapeKey) {
+        if (shapeMeshCache.has(shapeKey)) return shapeMeshCache.get(shapeKey);
+        const H = 0.5;
+        let tris = [];
+
+        if (shapeKey === 'wedge' || shapeKey === 'slope_low' || shapeKey === 'slope_2' || shapeKey === 'slope_3') {
+            // Forward is -Z (low edge), rear is +Z (tall edge)
+            const hTop = shapeKey === 'slope_low' ? 0.0 : H;
+            const zFront = shapeKey === 'slope_3' ? -2.5 : (shapeKey === 'slope_2' ? -1.5 : -H);
+            const zBack = H;
+            const blf = [-H, -H, zFront], brf = [H, -H, zFront];
+            const blb = [-H, -H, zBack],  brb = [H, -H, zBack];
+            const tlb = [-H, hTop, zBack], trb = [H, hTop, zBack];
+            tris = [
+                ...quad(blb, brb, brf, blf), // bottom (-Y)
+                ...quad(blb, tlb, trb, brb), // back (+Z)
+                ...quad(blf, brf, trb, tlb), // sloped face (up & forward)
+                [blf, tlb, blb],             // left (-X)
+                [brf, brb, trb]              // right (+X)
+            ];
+        } else if (shapeKey === 'wedge_corner') {
+            // Outer corner wedge: tall vertex at (+H, +H, +H), slopes down to -X and -Z
+            const blf = [-H, -H, -H], brf = [H, -H, -H];
+            const blb = [-H, -H, H],  brb = [H, -H, H];
+            const top = [H, H, H];
+            tris = [
+                ...quad(blb, brb, brf, blf), // bottom
+                [brf, brb, top],             // right (+X)
+                [blb, top, brb],             // back (+Z)
+                [blf, brf, top],             // front-left slope
+                [blf, top, blb]              // left slope
+            ];
+        } else if (shapeKey === 'inner_corner') {
+            // Concave inner corner: 3 tall vertices (tlb, trb, trf) and 1 low front-left corner (blf)
+            const blf = [-H, -H, -H], brf = [H, -H, -H];
+            const blb = [-H, -H, H],  brb = [H, -H, H];
+            const tlb = [-H, H, H],   trb = [H, H, H], trf = [H, H, -H];
+            tris = [
+                ...quad(blb, brb, brf, blf), // bottom
+                ...quad(blb, tlb, trb, brb), // back (+Z)
+                ...quad(brf, brb, trb, trf), // right (+X)
+                [tlb, trf, trb],             // top triangle
+                [blf, brf, trf],             // front triangle
+                [blf, tlb, blb],             // left triangle
+                [blf, trf, tlb]              // inner diagonal slope
+            ];
+        } else if (shapeKey === 'bevel_corner') {
+            // Vertical 45-degree triangular prism (flat back +Z, flat right +X, diagonal front-left)
+            const blb = [-H, -H, H], brb = [H, -H, H], brf = [H, -H, -H];
+            const tlb = [-H, H, H],  trb = [H, H, H],  trf = [H, H, -H];
+            tris = [
+                [blb, brb, brf],             // bottom
+                [tlb, trf, trb],             // top
+                ...quad(blb, tlb, trb, brb), // back (+Z)
+                ...quad(brf, brb, trb, trf), // right (+X)
+                ...quad(blb, brf, trf, tlb)  // diagonal face
+            ];
+        } else if (shapeKey === 'pyramid') {
+            const blf = [-H, -H, -H], brf = [H, -H, -H];
+            const blb = [-H, -H, H],  brb = [H, -H, H];
+            const apex = [0, H, 0];
+            tris = [
+                ...quad(blb, brb, brf, blf),
+                [blf, brf, apex],
+                [brf, brb, apex],
+                [brb, blb, apex],
+                [blb, blf, apex]
+            ];
+        } else if (shapeKey === 'half_cyl') {
+            // Rounded half-cylinder running along Z, flat bottom at Y=-H, arched up to Y=+H
+            const segs = 12;
+            for (let i = 0; i < segs; i++) {
+                const a0 = (i / segs) * Math.PI;
+                const a1 = ((i + 1) / segs) * Math.PI;
+                const x0 = Math.cos(a0) * H, y0 = -H + Math.sin(a0) * 1.0;
+                const x1 = Math.cos(a1) * H, y1 = -H + Math.sin(a1) * 1.0;
+                // Curved skin
+                tris.push(...quad([x0, y0, -H], [x0, y0, H], [x1, y1, H], [x1, y1, -H]));
+                // Front cap (-Z)
+                tris.push([[0, -H, -H], [x1, y1, -H], [x0, y0, -H]]);
+                // Back cap (+Z)
+                tris.push([[0, -H, H], [x0, y0, H], [x1, y1, H]]);
+            }
+            tris.push(...quad([-H, -H, H], [H, -H, H], [H, -H, -H], [-H, -H, -H]));
+        }
+
+        const mesh = createTriMesh(tris);
+        if (mesh) shapeMeshCache.set(shapeKey, mesh);
+        return mesh;
+    }
+
+    function addCustomShape(parent, shapeKey, pos, scale, rot, colorHex, matOpts) {
+        const mesh = getCleanShapeMesh(shapeKey);
+        if (!mesh) return addPrim(parent, 'box', pos, scale, rot, colorHex, matOpts, shapeKey);
+        const e = new pc.Entity(shapeKey);
+        const mat = getMat(colorHex, matOpts);
+        const mi = new pc.MeshInstance(mesh, mat);
+        e.addComponent('render', { meshInstances: [mi], castShadows: true, receiveShadows: true });
+        if (pos) e.setLocalPosition(pos[0], pos[1], pos[2]);
+        if (scale) e.setLocalScale(scale[0], scale[1], scale[2]);
+        if (rot) e.setLocalEulerAngles(rot[0], rot[1], rot[2]);
+        parent.addChild(e);
+        return e;
+    }
+
     // Helper to add a primitive sub-mesh cleanly
     function addPrim(parent, type, pos, scale, rot, colorHex, matOpts, name) {
         const e = new pc.Entity(name || type);
@@ -451,7 +675,7 @@
         const def = PARTS[partId] || PARTS.chassis_block;
         const col = colorHex || def.defaultColor;
         const root = new pc.Entity('part_' + partId);
-        const animParts = { spinners: [], wheels: [], flames: [], glows: [] };
+        const animParts = { spinners: [], wheels: [], flames: [], glows: [], dummy: null };
         const dark = '#242933';
         const chrome = '#cfd8dc';
         const gold = '#fbc531';
@@ -478,22 +702,116 @@
                 addPrim(root, 'cylinder', [0, 0.62, 0.36], [0.07, 0.9, 0.07], [0, 0, 90], chrome, M(chrome, { metal: 0.8 }));
                 break;
             }
-            case 'chassis_block': {
-                addPrim(root, 'box', [0, 0, 0], [0.98, 0.98, 0.98], null, col, M(col, { metal: 0.2, gloss: 0.5 }));
-                addPrim(root, 'box', [0, 0, 0], [1.0, 0.16, 1.0], null, dark, M(dark, { metal: 0.5 }));
-                addPrim(root, 'box', [0, 0, 0], [0.16, 1.0, 1.0], null, dark, M(dark, { metal: 0.5 }));
+            case 'crash_dummy_seat': {
+                // Chair frame
+                addPrim(root, 'box', [0, -0.42, 0], [0.92, 0.16, 0.92], null, dark, M(dark, { metal: 0.4 }));
+                addPrim(root, 'box', [0, -0.22, 0.04], [0.74, 0.18, 0.66], null, '#384152', M('#384152'));
+                addPrim(root, 'box', [0, 0.16, 0.32], [0.74, 0.72, 0.16], [-10, 0, 0], '#384152', M('#384152'));
+                addPrim(root, 'box', [0, 0.60, 0.38], [0.38, 0.24, 0.14], null, dark, M(dark));
+                addPrim(root, 'box', [-0.39, -0.05, 0.02], [0.08, 0.28, 0.62], null, dark, M(dark));
+                addPrim(root, 'box', [0.39, -0.05, 0.02], [0.08, 0.28, 0.62], null, dark, M(dark));
+
+                // Seated articulated Crash Test Dummy (moves with G-forces & hides when ejected as Ammo ragdoll!)
+                const dummyRoot = new pc.Entity('SeatedDummy');
+                const dummyCol = col || '#fbc531';
+                // Pelvis
+                addPrim(dummyRoot, 'box', [0, -0.06, 0.04], [0.42, 0.18, 0.30], null, dark, M(dark));
+                // Torso pivot
+                const torso = new pc.Entity('DummyTorso');
+                torso.setLocalPosition(0, 0.02, 0.06);
+                addPrim(torso, 'box', [0, 0.24, 0], [0.44, 0.48, 0.26], null, dummyCol, M(dummyCol, { gloss: 0.55 }));
+                addPrim(torso, 'box', [0, 0.24, -0.135], [0.16, 0.16, 0.03], null, dark, M(dark)); // chest target badge
+                // Head
+                const head = new pc.Entity('DummyHead');
+                head.setLocalPosition(0, 0.56, -0.02);
+                addPrim(head, 'sphere', [0, 0.12, 0], [0.36, 0.38, 0.36], null, dummyCol, M(dummyCol, { gloss: 0.6 }));
+                addPrim(head, 'box', [0, 0.13, -0.16], [0.22, 0.08, 0.06], null, dark, M(dark)); // crash-test visor band
+                addPrim(head, 'box', [0, 0.20, 0], [0.05, 0.26, 0.37], null, dark, M(dark)); // test stripe
+                torso.addChild(head);
+                // Arms
+                const leftArm = new pc.Entity('DummyArmL');
+                leftArm.setLocalPosition(-0.29, 0.40, -0.02);
+                addPrim(leftArm, 'capsule', [0, -0.12, -0.16], [0.14, 0.46, 0.14], [70, 0, 10], dummyCol, M(dummyCol));
+                torso.addChild(leftArm);
+                const rightArm = new pc.Entity('DummyArmR');
+                rightArm.setLocalPosition(0.29, 0.40, -0.02);
+                addPrim(rightArm, 'capsule', [0, -0.12, -0.16], [0.14, 0.46, 0.14], [70, 0, -10], dummyCol, M(dummyCol));
+                torso.addChild(rightArm);
+                dummyRoot.addChild(torso);
+                // Legs (bent seated!)
+                addPrim(dummyRoot, 'capsule', [-0.14, -0.08, -0.24], [0.15, 0.42, 0.15], [88, 0, 0], dummyCol, M(dummyCol));
+                addPrim(dummyRoot, 'capsule', [0.14, -0.08, -0.24], [0.15, 0.42, 0.15], [88, 0, 0], dummyCol, M(dummyCol));
+                addPrim(dummyRoot, 'capsule', [-0.14, -0.28, -0.40], [0.14, 0.40, 0.14], [0, 0, 0], dark, M(dark));
+                addPrim(dummyRoot, 'capsule', [0.14, -0.28, -0.40], [0.14, 0.40, 0.14], [0, 0, 0], dark, M(dark));
+                root.addChild(dummyRoot);
+                animParts.dummy = { root: dummyRoot, torso, head, leftArm, rightArm };
                 break;
             }
-            case 'wedge_block': {
-                addPrim(root, 'box', [0, -0.34, 0], [0.98, 0.32, 0.98], null, col, M(col, { metal: 0.25 }));
-                addPrim(root, 'box', [0, -0.02, 0.16], [0.96, 0.34, 0.68], [32, 0, 0], col, M(col, { metal: 0.25 }));
-                addPrim(root, 'box', [0, 0.24, 0.34], [0.96, 0.44, 0.3], null, col, M(col, { metal: 0.25 }));
-                addPrim(root, 'box', [0, -0.22, -0.46], [0.82, 0.12, 0.1], null, '#00f2ff', M('#00f2ff', { emissive: '#00a8ff' }));
+            case 'chassis_block':
+            case 'clean_block': {
+                addPrim(root, 'box', [0, 0, 0], [1.0, 1.0, 1.0], null, col, M(col, { metal: 0.15, gloss: 0.52 }));
                 break;
             }
-            case 'half_slab': {
-                addPrim(root, 'box', [0, -0.32, 0], [0.98, 0.34, 0.98], null, col, M(col, { metal: 0.3 }));
-                addPrim(root, 'box', [0, -0.14, 0], [0.84, 0.06, 0.84], null, dark, M(dark, { metal: 0.5 }));
+            case 'wedge_block':
+            case 'clean_wedge': {
+                addCustomShape(root, 'wedge', null, null, null, col, M(col, { metal: 0.15, gloss: 0.52 }));
+                break;
+            }
+            case 'half_slab':
+            case 'clean_half_block': {
+                addPrim(root, 'box', [0, -0.25, 0], [1.0, 0.5, 1.0], null, col, M(col, { metal: 0.15, gloss: 0.52 }));
+                break;
+            }
+            case 'clean_quarter_plate': {
+                addPrim(root, 'box', [0, -0.40, 0], [1.0, 0.2, 1.0], null, col, M(col, { metal: 0.15, gloss: 0.52 }));
+                break;
+            }
+            case 'clean_slope_2': {
+                addCustomShape(root, 'slope_2', null, null, null, col, M(col, { metal: 0.15, gloss: 0.52 }));
+                break;
+            }
+            case 'clean_slope_3': {
+                addCustomShape(root, 'slope_3', null, null, null, col, M(col, { metal: 0.15, gloss: 0.52 }));
+                break;
+            }
+            case 'clean_slope_low': {
+                addCustomShape(root, 'slope_low', null, null, null, col, M(col, { metal: 0.15, gloss: 0.52 }));
+                break;
+            }
+            case 'clean_wedge_corner': {
+                addCustomShape(root, 'wedge_corner', null, null, null, col, M(col, { metal: 0.15, gloss: 0.52 }));
+                break;
+            }
+            case 'clean_inner_corner': {
+                addCustomShape(root, 'inner_corner', null, null, null, col, M(col, { metal: 0.15, gloss: 0.52 }));
+                break;
+            }
+            case 'clean_bevel_corner': {
+                addCustomShape(root, 'bevel_corner', null, null, null, col, M(col, { metal: 0.15, gloss: 0.52 }));
+                break;
+            }
+            case 'clean_pyramid': {
+                addCustomShape(root, 'pyramid', null, null, null, col, M(col, { metal: 0.15, gloss: 0.52 }));
+                break;
+            }
+            case 'clean_cylinder': {
+                addPrim(root, 'cylinder', [0, 0, 0], [1.0, 1.0, 1.0], [90, 0, 0], col, M(col, { metal: 0.15, gloss: 0.52 }));
+                break;
+            }
+            case 'clean_half_cyl': {
+                addCustomShape(root, 'half_cyl', null, null, null, col, M(col, { metal: 0.15, gloss: 0.52 }));
+                break;
+            }
+            case 'clean_sphere': {
+                addPrim(root, 'sphere', [0, 0, 0], [1.0, 1.0, 1.0], null, col, M(col, { metal: 0.15, gloss: 0.55 }));
+                break;
+            }
+            case 'clean_cone': {
+                addPrim(root, 'cone', [0, 0, 0], [1.0, 1.0, 1.0], [-90, 0, 0], col, M(col, { metal: 0.15, gloss: 0.52 }));
+                break;
+            }
+            case 'clean_beam': {
+                addPrim(root, 'box', [0, 0, 0], [0.28, 1.0, 0.28], null, col, M(col, { metal: 0.2, gloss: 0.52 }));
                 break;
             }
             case 'armored_block': {
@@ -1373,6 +1691,20 @@
         if (d.beamForce) {
             fields.push({ key: 'customKey', label: '⌨️ Custom Beam Key', type: 'keybind', def: '' });
             add('beamForce', '👽 Beam Force', 10, 300, 10, d.beamForce);
+        }
+
+        if (d.isDummySeat) {
+            fields.push({
+                key: 'seatbelt',
+                label: '🔗 Attach to Chair',
+                type: 'select',
+                def: false,
+                options: [
+                    { value: false, label: 'Unbuckled (Can Fall Out!)' },
+                    { value: true, label: 'Attached (Locked to Chair)' }
+                ]
+            });
+            add('ejectForce', '💥 Eject G-Threshold', 8, 80, 2, d.ejectForce || 26);
         }
 
         // Universal stats on every block

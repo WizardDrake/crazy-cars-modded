@@ -9,9 +9,10 @@
     class CCModUI {
         constructor() {
             this.cb = {};
-            this.activeCat = 'rocket';
+            this.activeCat = 'shapes';
             this.bannerTimer = 0;
             this.barCollapsed = false;
+            this.dummySpawnOpts = { fwd: 2.0, right: 0.0, up: 0.5, count: 1 };
         }
 
         init(callbacks) {
@@ -134,10 +135,11 @@
                     <div class="b-topbar">
                         <div class="b-bar-group">
                             <span style="font-weight:900;color:var(--accent-gold);font-size:13.5px;">🔧 CRAFT BUILDER</span>
-                            <!-- MODE 1 vs MODE 2 SWITCHER -->
+                            <!-- MODE 1 vs MODE 2 vs MODE 3 SWITCHER -->
                             <div class="b-bar-group b-mode-tabs">
                                 <button class="cc-btn cc-btn-on" id="b-mode-attach">🚗 Attach to Stock Car</button>
                                 <button class="cc-btn" id="b-mode-custom">🧱 Brand-New Craft</button>
+                                <button class="cc-btn" id="b-mode-imported">📦 Import 3D Model</button>
                             </div>
                             <!-- 2P PLAYER SWITCHER (Shown when original Split-Screen is active!) -->
                             <div id="b-player-switch" class="b-bar-group hidden">
@@ -169,9 +171,37 @@
                     </div>
 
                     <div class="b-middle">
-                        <!-- Left Craft Stats & Paint -->
+                        <!-- Left Craft Stats, Import Controls & Paint -->
                         <div class="b-panel">
                             <h4 id="b-mode-heading">Stock Car + Attachments</h4>
+                            <!-- IMPORTED 3D MODEL PANEL (Visible in Import 3D Model mode!) -->
+                            <div id="b-import-panel" class="b-import-panel hidden">
+                                <input type="file" id="b-import-file" accept=".glb,.gltf,.obj,.stl,.ply,.dae,.off,.3ds" class="hidden" />
+                                <button class="cc-btn cc-btn-builder" id="b-btn-pick-model" style="width:100%;min-height:34px;font-size:11.5px;">📂 Import 3D Model</button>
+                                <div class="bi-formats">Supports: .glb .gltf .obj .stl .ply .dae .off .3ds</div>
+                                <div id="b-import-status" class="bi-status">No model loaded yet</div>
+                                <div id="b-import-wheel-alert" class="bi-wheel-alert hidden">
+                                    <span id="b-import-wheel-txt">🛞 Place at least 2 Wheel blocks to define wheel locations!</span>
+                                    <button class="cc-btn cc-btn-gold" id="b-btn-select-wheel" style="width:100%;min-height:28px;font-size:11px;margin-top:4px;">🛞 Pick Wheel Block</button>
+                                </div>
+                                <div id="b-import-controls" class="bi-controls hidden">
+                                    <div class="be-row">
+                                        <label><span>📏 Model Scale</span><strong id="bi-scale-val">1.0x</strong></label>
+                                        <input type="range" class="be-range" id="bi-scale" min="0.2" max="3.5" step="0.05" value="1.0" />
+                                    </div>
+                                    <div class="be-row">
+                                        <label><span>↕️ Body Height</span><strong id="bi-offy-val">0.35</strong></label>
+                                        <input type="range" class="be-range" id="bi-offy" min="-1.5" max="3.5" step="0.05" value="0.35" />
+                                    </div>
+                                    <div class="bi-rot-row">
+                                        <button class="cc-btn" id="bi-roty" title="Rotate model Yaw 90°">↻ Y</button>
+                                        <button class="cc-btn" id="bi-rotx" title="Rotate model Pitch 90°">⤾ X</button>
+                                        <button class="cc-btn" id="bi-rotz" title="Rotate model Roll 90°">⟳ Z</button>
+                                        <button class="cc-btn cc-btn-on" id="bi-colbox" title="Toggle Auto-Collider Box Preview">📦</button>
+                                        <button class="cc-btn" id="bi-tint" title="Apply Paint Color Tint">🎨</button>
+                                    </div>
+                                </div>
+                            </div>
                             <div class="b-badges" id="b-badges"></div>
                             <div class="b-stat-grid">
                                 <div class="b-stat"><span>Parts</span><strong id="bs-count">0</strong></div>
@@ -287,6 +317,74 @@
             // Builder Controls
             on('b-mode-attach', () => this.cb.switchBuilderMode('attach'));
             on('b-mode-custom', () => this.cb.switchBuilderMode('custom'));
+            on('b-mode-imported', () => this.cb.switchBuilderMode('imported'));
+            on('b-btn-pick-model', () => {
+                const inp = document.getElementById('b-import-file');
+                if (inp) { inp.value = ''; inp.click(); }
+            });
+            const fileInp = document.getElementById('b-import-file');
+            if (fileInp) {
+                fileInp.addEventListener('change', e => {
+                    const f = e.target.files && e.target.files[0];
+                    if (f) this._handleImportFile(f);
+                });
+            }
+            // Drag-and-drop 3D model files directly onto Builder!
+            const bOverlay = document.getElementById('cc-builder-ui');
+            if (bOverlay) {
+                bOverlay.addEventListener('dragover', e => { e.preventDefault(); });
+                bOverlay.addEventListener('drop', e => {
+                    e.preventDefault();
+                    const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+                    if (f) {
+                        if (CC_BUILDER.buildMode !== 'imported') this.cb.switchBuilderMode('imported');
+                        this._handleImportFile(f);
+                    }
+                });
+            }
+            on('b-btn-select-wheel', () => {
+                this.activeCat = 'wheels';
+                CC_BUILDER.setSelectedPart('arcade_wheel');
+                this.renderBuilderCatalog();
+                this.renderSwatches();
+                this.refreshBuilderToolbar();
+                this.updatePartInfo('arcade_wheel');
+                CC_AUDIO.playClick(680);
+            });
+            const biScale = document.getElementById('bi-scale');
+            if (biScale) biScale.addEventListener('input', () => {
+                const v = parseFloat(biScale.value);
+                document.getElementById('bi-scale-val').textContent = v.toFixed(2) + 'x';
+                CC_BUILDER.updateImportedTransform({ scale: v });
+            });
+            const biOffY = document.getElementById('bi-offy');
+            if (biOffY) biOffY.addEventListener('input', () => {
+                const v = parseFloat(biOffY.value);
+                document.getElementById('bi-offy-val').textContent = v.toFixed(2);
+                CC_BUILDER.updateImportedTransform({ offsetY: v });
+            });
+            const rotModel = axisIdx => {
+                if (!CC_BUILDER.importedModel) return;
+                const r = (CC_BUILDER.importedModel.rot || [0, 0, 0]).slice();
+                r[axisIdx] = (r[axisIdx] + 90) % 360;
+                CC_BUILDER.updateImportedTransform({ rot: r });
+                CC_AUDIO.playClick(640);
+            };
+            on('bi-roty', () => rotModel(1));
+            on('bi-rotx', () => rotModel(0));
+            on('bi-rotz', () => rotModel(2));
+            on('bi-colbox', () => {
+                const onState = CC_BUILDER.toggleColliderPreview();
+                document.getElementById('bi-colbox').classList.toggle('cc-btn-on', onState);
+                CC_AUDIO.playClick(620);
+            });
+            on('bi-tint', () => {
+                if (!CC_BUILDER.importedModel) return;
+                const next = !CC_BUILDER.importedModel.useTint;
+                CC_BUILDER.updateImportedTransform({ useTint: next, color: CC_BUILDER.selectedColor });
+                document.getElementById('bi-tint').classList.toggle('cc-btn-on', next);
+                CC_AUDIO.playClick(700);
+            });
             on('b-edit-p1', () => this.cb.switchBuilderPlayer(0));
             on('b-edit-p2', () => this.cb.switchBuilderPlayer(1));
             on('b-tool-place', () => { CC_BUILDER.setTool('place'); this.refreshBuilderToolbar(); });
@@ -310,7 +408,23 @@
             on('b-cam-side', () => CC_BUILDER.setCameraPreset('side'));
             on('b-btn-presets', () => this.openPresetsModal());
             on('b-btn-saves', () => this.openSavesModal());
-            on('b-btn-launch', () => this.cb.launchFromBuilder());
+            on('b-btn-launch', () => {
+                // In Imported Model mode with a model loaded, require player to place at least 2 Wheel blocks to define wheel locations!
+                if (CC_BUILDER.buildMode === 'imported' && CC_BUILDER.importedModel && CC_BUILDER.importedModel.data) {
+                    const wheelCount = CC_BUILDER.blocks.filter(b => CC_PARTS.PARTS[b.id] && CC_PARTS.PARTS[b.id].wheel).length;
+                    if (wheelCount < 2) {
+                        const al = document.getElementById('b-import-wheel-alert');
+                        if (al) { al.classList.remove('hidden'); al.classList.add('bi-wheel-shake'); setTimeout(() => al.classList.remove('bi-wheel-shake'), 450); }
+                        this.activeCat = 'wheels';
+                        CC_BUILDER.setSelectedPart('arcade_wheel');
+                        this.renderBuilderCatalog();
+                        this.refreshBuilderToolbar();
+                        CC_AUDIO.playDelete();
+                        return;
+                    }
+                }
+                this.cb.launchFromBuilder();
+            });
 
             on('cc-modal-close', () => this.closeModal());
             document.getElementById('cc-modal-backdrop').addEventListener('click', e => {
@@ -406,10 +520,51 @@
                         </div>
                     </div>
 
+                    <div class="hk-section">
+                        <span class="hk-label">🪆 Spawn Crash Dummy Ragdolls (Units: Full Default Car Lengths)</span>
+                        <div class="hk-dummy-grid">
+                            <label><span>Forward / Back</span><input type="number" step="0.5" class="cc-input hk-num" id="hk-dm-fwd" value="${this.dummySpawnOpts.fwd}" /></label>
+                            <label><span>Left (-) / Right (+)</span><input type="number" step="0.5" class="cc-input hk-num" id="hk-dm-rgt" value="${this.dummySpawnOpts.right}" /></label>
+                            <label><span>Up / Down</span><input type="number" step="0.5" class="cc-input hk-num" id="hk-dm-up" value="${this.dummySpawnOpts.up}" /></label>
+                            <label><span>Count (1–10)</span><input type="number" min="1" max="10" step="1" class="cc-input hk-num" id="hk-dm-cnt" value="${this.dummySpawnOpts.count}" /></label>
+                        </div>
+                        <div class="hk-btn-row" style="margin-top:7px;">
+                            <button class="cc-btn cc-btn-primary" id="hk-dm-spawn" style="padding:7px 12px;font-size:12.5px;">🪆 Spawn Dummies!</button>
+                            <button class="cc-btn" id="hk-dm-preset1" style="font-size:11.5px;">2 Ahead</button>
+                            <button class="cc-btn" id="hk-dm-preset2" style="font-size:11.5px;">5 Bowling Line</button>
+                            <button class="cc-btn cc-btn-danger" id="hk-dm-clear" style="font-size:11.5px;">🧹 Clear</button>
+                        </div>
+                    </div>
+
                     <div class="hk-section" style="display:flex;gap:8px;flex-wrap:wrap;">
                         <button class="cc-btn cc-btn-gold" id="hk-give-bundle" style="flex:1;">🎁 +10,000 Stars &amp; +1,000 Wrenches</button>
                     </div>
                 `;
+
+                const readDummyInputs = () => {
+                    this.dummySpawnOpts.fwd = parseFloat(wrap.querySelector('#hk-dm-fwd').value) || 0;
+                    this.dummySpawnOpts.right = parseFloat(wrap.querySelector('#hk-dm-rgt').value) || 0;
+                    this.dummySpawnOpts.up = parseFloat(wrap.querySelector('#hk-dm-up').value) || 0;
+                    this.dummySpawnOpts.count = pc.math.clamp(parseInt(wrap.querySelector('#hk-dm-cnt').value, 10) || 1, 1, 10);
+                };
+                wrap.querySelector('#hk-dm-spawn').onclick = () => {
+                    readDummyInputs();
+                    const o = this.dummySpawnOpts;
+                    CC_MOD.spawnDummyRelative(o.fwd, o.right, o.up, o.count);
+                };
+                wrap.querySelector('#hk-dm-preset1').onclick = () => {
+                    this.dummySpawnOpts = { fwd: 2.0, right: 0.0, up: 0.5, count: 1 };
+                    CC_MOD.spawnDummyRelative(2.0, 0.0, 0.5, 1);
+                    render();
+                };
+                wrap.querySelector('#hk-dm-preset2').onclick = () => {
+                    this.dummySpawnOpts = { fwd: 4.0, right: 0.0, up: 0.5, count: 5 };
+                    CC_MOD.spawnDummyRelative(4.0, 0.0, 0.5, 5);
+                    render();
+                };
+                wrap.querySelector('#hk-dm-clear').onclick = () => {
+                    CC_MOD.clearRagdolls();
+                };
 
                 wrap.querySelectorAll('[data-hk]').forEach(btn => {
                     btn.onclick = () => { CC_MOD.toggleHack(btn.dataset.hk); render(); };
@@ -453,11 +608,73 @@
             const cfg = CC_MOD.playerConfigs[0];
             const lv = p1.entity.rigidbody.linearVelocity;
             const spd = (lv && isFinite(lv.x) && isFinite(lv.y) && isFinite(lv.z)) ? Math.round(lv.length() * 3.6) : 0;
-            document.getElementById('mp-mode').textContent = cfg.mode === 'custom' ? '🧱 CUSTOM CRAFT' : '🚗 STOCK + PARTS';
+            document.getElementById('mp-mode').textContent = cfg.mode === 'custom'
+                ? '🧱 CUSTOM CRAFT'
+                : (cfg.mode === 'imported' ? '📦 IMPORTED CAR' : '🚗 STOCK + PARTS');
             document.getElementById('mp-parts').textContent = `Parts: ${p1.stats.activeParts}/${p1.blocks.length}`;
             const spdEl = document.getElementById('mp-speed');
             spdEl.textContent = spd >= 700 ? `⚡ ${spd} KM/H MACH!` : `${spd} KM/H`;
             spdEl.classList.toggle('mach', spd >= 700);
+        }
+
+        async _handleImportFile(file) {
+            const stEl = document.getElementById('b-import-status');
+            if (stEl) stEl.textContent = `⏳ Parsing ${file.name}...`;
+            try {
+                const app = pc.Application.getApplication();
+                const data = await CC_IMPORTER.importFile(app, file);
+                CC_BUILDER.setImportedModel(data);
+                this.activeCat = 'wheels';
+                this.renderBuilderCatalog();
+                this.refreshBuilderToolbar();
+                this.updatePartInfo('arcade_wheel');
+                this.refreshImportPanel();
+                CC_AUDIO.playJump();
+            } catch (err) {
+                if (stEl) stEl.textContent = '❌ ' + (err && err.message ? err.message : 'Failed to import model');
+                CC_AUDIO.playDelete();
+            }
+        }
+
+        refreshImportPanel() {
+            const panel = document.getElementById('b-import-panel');
+            if (!panel) return;
+            const isImp = CC_BUILDER.buildMode === 'imported';
+            panel.classList.toggle('hidden', !isImp);
+            if (!isImp) return;
+
+            const im = CC_BUILDER.importedModel;
+            const stEl = document.getElementById('b-import-status');
+            const ctrls = document.getElementById('b-import-controls');
+            const al = document.getElementById('b-import-wheel-alert');
+            const alTxt = document.getElementById('b-import-wheel-txt');
+
+            if (im && im.data) {
+                const tris = im.data.triangles ? ` (${im.data.triangles.toLocaleString()} tris)` : '';
+                if (stEl) stEl.textContent = `✅ ${im.data.name}${tris}`;
+                if (ctrls) ctrls.classList.remove('hidden');
+                const sc = document.getElementById('bi-scale');
+                const oy = document.getElementById('bi-offy');
+                if (sc) { sc.value = im.scale; document.getElementById('bi-scale-val').textContent = Number(im.scale).toFixed(2) + 'x'; }
+                if (oy) { oy.value = im.offsetY; document.getElementById('bi-offy-val').textContent = Number(im.offsetY).toFixed(2); }
+                const cb = document.getElementById('bi-colbox');
+                if (cb) cb.classList.toggle('cc-btn-on', CC_BUILDER.showColliderPreview);
+                const tb = document.getElementById('bi-tint');
+                if (tb) tb.classList.toggle('cc-btn-on', !!im.useTint);
+
+                const wheelCount = CC_BUILDER.blocks.filter(b => CC_PARTS.PARTS[b.id] && CC_PARTS.PARTS[b.id].wheel).length;
+                if (al && alTxt) {
+                    al.classList.remove('hidden');
+                    al.classList.toggle('ok', wheelCount >= 2);
+                    alTxt.textContent = wheelCount >= 2
+                        ? `✅ ${wheelCount} Wheel blocks placed! Auto-collider clears wheels.`
+                        : `🛞 Place ${2 - wheelCount} more Wheel block(s) to define wheel locations!`;
+                }
+            } else {
+                if (stEl) stEl.textContent = 'Drop or click to import a 3D car model!';
+                if (ctrls) ctrls.classList.add('hidden');
+                if (al) al.classList.add('hidden');
+            }
         }
 
         showBuilder(is2P, editingPlayer, mode) {
@@ -468,13 +685,17 @@
 
             document.getElementById('b-mode-attach').classList.toggle('cc-btn-on', mode === 'attach');
             document.getElementById('b-mode-custom').classList.toggle('cc-btn-on', mode === 'custom');
-            document.getElementById('b-mode-heading').textContent = mode === 'attach' ? 'Stock Car + Attachments' : 'Brand-New Custom Craft';
+            document.getElementById('b-mode-imported').classList.toggle('cc-btn-on', mode === 'imported');
+            document.getElementById('b-mode-heading').textContent = mode === 'attach'
+                ? 'Stock Car + Attachments'
+                : (mode === 'imported' ? 'Imported 3D Model Car' : 'Brand-New Custom Craft');
 
             const sw = document.getElementById('b-player-switch');
             sw.classList.toggle('hidden', !is2P);
             document.getElementById('b-edit-p1').classList.toggle('cc-btn-on', editingPlayer === 0);
             document.getElementById('b-edit-p2').classList.toggle('cc-btn-on', editingPlayer === 1);
 
+            this.refreshImportPanel();
             this.refreshBuilderToolbar();
             this.updateBuilderStats(CC_BUILDER.blocks, mode);
             this.updatePartInfo(CC_BUILDER.selectedPart);
@@ -531,7 +752,14 @@
                 const s = document.createElement('div');
                 s.className = 'b-swatch' + (CC_BUILDER.selectedColor === hex ? ' active' : '');
                 s.style.background = hex;
-                s.onclick = () => { CC_BUILDER.setColor(hex); this.renderSwatches(); CC_AUDIO.playClick(720); };
+                s.onclick = () => {
+                    CC_BUILDER.setColor(hex);
+                    if (CC_BUILDER.buildMode === 'imported' && CC_BUILDER.importedModel && CC_BUILDER.importedModel.useTint) {
+                        CC_BUILDER.updateImportedTransform({ color: hex });
+                    }
+                    this.renderSwatches();
+                    CC_AUDIO.playClick(720);
+                };
                 el.appendChild(s);
             }
         }
@@ -654,8 +882,11 @@
             document.getElementById('bs-recoil').textContent = st.recoil;
             document.getElementById('bs-float').textContent = st.buoyancy;
             document.getElementById('bs-speed').textContent = `${st.estSpeed} km/h`;
-            const badges = mode === 'attach' ? ['🚗 STOCK CAR', ...st.badges.filter(b => b !== '🔧 CONTRAPTION')] : st.badges;
+            const badges = mode === 'attach'
+                ? ['🚗 STOCK CAR', ...st.badges.filter(b => b !== '🔧 CONTRAPTION')]
+                : (mode === 'imported' ? ['📦 3D IMPORT', ...st.badges.filter(b => b !== '🔧 CONTRAPTION')] : st.badges);
             document.getElementById('b-badges').innerHTML = [...new Set(badges)].map(x => `<span class="b-badge">${x}</span>`).join('');
+            if (mode === 'imported') this.refreshImportPanel();
         }
 
         updatePartInfo(partId) {

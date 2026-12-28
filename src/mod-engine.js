@@ -13,6 +13,7 @@
     'use strict';
 
     const ATTACH_SCALE = 0.56;
+    const DEFAULT_CAR_LENGTH = 2.8; // Exact length of original Crazy Cars Default Car in world units (5 grid cells * 0.56)
     const KEYBINDS_STORAGE_KEY = 'cc_orig_mod_keybinds_v2';
     const KEYBINDS_LEGACY_KEY = 'cc_orig_mod_keybinds_v1';
     const DEFAULT_KEYBINDS = {
@@ -106,17 +107,21 @@
                 gravityMode: 'normal' // 'normal' | 'moon' | 'zerog'
             };
 
-            // Player build configs (both Attach-to-Stock & Brand-New Craft saved separately per player!)
+            // Player build configs (Attach-to-Stock, Brand-New Craft & Imported 3D Model saved per player!)
             this.playerConfigs = [
                 {
-                    mode: 'attach', // 'attach' | 'custom'
+                    mode: 'attach', // 'attach' | 'custom' | 'imported'
                     attachBlocks: JSON.parse(JSON.stringify(CC_PARTS.STOCK_ATTACH_PRESETS[0].blocks)),
-                    customBlocks: JSON.parse(JSON.stringify(CC_PARTS.PRESETS[0].blocks))
+                    customBlocks: JSON.parse(JSON.stringify(CC_PARTS.PRESETS[0].blocks)),
+                    importBlocks: [],
+                    importedModel: null
                 },
                 {
                     mode: 'attach',
                     attachBlocks: JSON.parse(JSON.stringify(CC_PARTS.STOCK_ATTACH_PRESETS[5].blocks)),
-                    customBlocks: JSON.parse(JSON.stringify(CC_PARTS.PRESETS[6].blocks))
+                    customBlocks: JSON.parse(JSON.stringify(CC_PARTS.PRESETS[6].blocks)),
+                    importBlocks: [],
+                    importedModel: null
                 }
             ];
 
@@ -124,13 +129,16 @@
             this.vehicleMap = new Map(); // pc.Entity -> ModVehicleState
             this.orderedVehicles = [];   // [p0State, p1State]
 
-            // Combat & Debris
+            // Combat, Debris & Articulated Ragdoll Crash Dummies
             this.projectiles = [];
             this.debris = [];
             this.pendingDebris = [];
+            this.ragdolls = [];
+            this.pendingRagdolls = [];
             this.effects = [];
             this.keys = {};
             this._lastErrLog = 0;
+            this.DEFAULT_CAR_LENGTH = DEFAULT_CAR_LENGTH;
 
             // Free 360 Driving Camera Orbit state (per viewport: 0 = 1P/Left, 1 = Right Split)
             this.camOrbit = [
@@ -575,7 +583,11 @@
                 baseRbMass: (ent.rigidbody && ent.rigidbody.mass) || 200,
                 appliedRbMass: (ent.rigidbody && ent.rigidbody.mass) || 200,
                 baseWheelParams: null,
-                blocks: [],       // active attached/custom parts
+                baseWheelGeo: null,
+                origColliders: null,
+                autoColliderEnt: null,
+                importVisualEnt: null,
+                blocks: [],       // active attached/custom/imported parts
                 stockParts: [],   // original stock car detachable cosmetic parts (spoilers, bumpers, etc.)
                 stats: {},
                 prevVel: new pc.Vec3(),
@@ -598,22 +610,22 @@
 
         _syncStockVisibilityAndParts(st) {
             const cfg = this.playerConfigs[st.playerIndex];
-            const isCustom = cfg.mode === 'custom';
+            const hideStock = cfg.mode === 'custom' || cfg.mode === 'imported';
 
             // Hide/show original stock car visual body & wheels cleanly by entity name!
             const bodyRoot = st.entity.findByName('Body root') || st.veh._bodyRoot;
-            if (bodyRoot) bodyRoot.enabled = !isCustom;
+            if (bodyRoot) bodyRoot.enabled = !hideStock;
             const wheelsNode = st.entity.findByName('Wheels');
-            if (wheelsNode) wheelsNode.enabled = !isCustom;
+            if (wheelsNode) wheelsNode.enabled = !hideStock;
             // Also toggle any render components under Body root directly in case original script re-enables parent
             if (bodyRoot) {
                 const rcs = bodyRoot.findComponents('render');
-                for (const rc of rcs) rc.enabled = !isCustom;
+                for (const rc of rcs) rc.enabled = !hideStock;
             }
 
             // Collect detachable stock cosmetic parts for Natural Destruction / PvP on stock cars!
             st.stockParts = [];
-            if (!isCustom && st.veh._body && Array.isArray(st.veh._body.parts)) {
+            if (!hideStock && st.veh._body && Array.isArray(st.veh._body.parts)) {
                 for (const p of st.veh._body.parts) {
                     if (p && p.entity && !p.entity._destroyed) {
                         p.entity.enabled = true;
@@ -631,13 +643,25 @@
         _applyConfigToVehicle(st) {
             if (!st || !st.entity || st.entity._destroyed) return;
             const cfg = this.playerConfigs[st.playerIndex];
-            const activeList = cfg.mode === 'custom' ? cfg.customBlocks : cfg.attachBlocks;
+            const activeList = cfg.mode === 'custom'
+                ? cfg.customBlocks
+                : (cfg.mode === 'imported' ? cfg.importBlocks : cfg.attachBlocks);
 
-            // Clear old mounted part meshes
+            // Clear old mounted part meshes & imported model
             while (st.attachRoot.children.length) {
                 st.attachRoot.children[0].destroy();
             }
+            st.importVisualEnt = null;
             st.blocks = [];
+
+            // Mount imported 3D model body if in Imported Model mode!
+            if (cfg.mode === 'imported' && cfg.importedModel && cfg.importedModel.data && window.CC_IMPORTER) {
+                const modEnt = CC_IMPORTER.buildModelEntity(cfg.importedModel.data, cfg.importedModel);
+                if (modEnt) {
+                    st.attachRoot.addChild(modEnt);
+                    st.importVisualEnt = modEnt;
+                }
+            }
 
             // Center offset for Brand-New Custom Craft so it sits nicely over the vehicle root
             let cx = 0, minY = 0, cz = 0;
@@ -654,7 +678,7 @@
             for (let i = 0; i < activeList.length; i++) {
                 const raw = activeList[i];
                 const baseDef = CC_PARTS.PARTS[raw.id] || CC_PARTS.PARTS.chassis_block;
-                // Merge per-part custom edited properties (power, recoil, fireRate, lift, buoyancy, hp, mass, etc.!)
+                // Merge per-part custom edited properties (power, recoil, fireRate, lift, buoyancy, hp, mass, seatbelt, etc.!)
                 const effDef = raw.props ? Object.assign({}, baseDef, raw.props) : baseDef;
                 const vis = CC_PARTS.buildPartVisual(raw.id, raw.color || baseDef.defaultColor, false);
                 const lx = raw.x - cx;
@@ -679,6 +703,8 @@
                     fireTimer: Math.random() * 0.1,
                     toggledOn: false,
                     _prevKeyDown: false,
+                    dummyEjected: false,
+                    dummyWobble: { p: 0, r: 0, vp: 0, vr: 0 },
                     broken: false
                 });
             }
@@ -687,7 +713,129 @@
             this._applyPieceVisibility(st);
             st.initialCount = Math.max(1, st.blocks.length + (cfg.mode === 'attach' ? Math.max(1, st.stockParts.length) : 0));
             this._recalcStats(st);
+            this._syncImportedColliderAndWheels(st);
             st.damageCooldown = 0.6;
+        }
+
+        // ==================== IMPORTED CAR AUTO-COLLIDER & WHEEL PLACEMENT SYNC ====================
+        _syncImportedColliderAndWheels(st) {
+            try {
+                if (!st || !st.entity || st.entity._destroyed) return;
+                const cfg = this.playerConfigs[st.playerIndex];
+                const isImported = cfg.mode === 'imported' && cfg.importedModel && cfg.importedModel.data && window.CC_IMPORTER;
+
+                // Snapshot original compound child colliders once
+                if (!st.origColliders) {
+                    st.origColliders = st.entity.children.filter(ch => ch && ch.name === 'Collider' && ch.collision);
+                }
+
+                // Snapshot original btRaycastVehicle wheel geometry once ammoVehicle is ready
+                const av = st.veh && st.veh.ammoVehicle;
+                if (av && av.getNumWheels && !st.baseWheelGeo) {
+                    const nw = av.getNumWheels();
+                    if (nw > 0) {
+                        st.baseWheelGeo = [];
+                        for (let i = 0; i < nw; i++) {
+                            const wi = av.getWheelInfo(i);
+                            const cp = wi.get_m_chassisConnectionPointCS();
+                            st.baseWheelGeo.push({
+                                x: cp.x(), y: cp.y(), z: cp.z(),
+                                radius: wi.get_m_wheelsRadius(),
+                                restLen: wi.get_m_suspensionRestLength1()
+                            });
+                        }
+                    }
+                }
+
+                if (isImported) {
+                    // 1. Compute wheel-safe auto-generated collider from imported mesh + placed wheel blocks!
+                    const col = CC_IMPORTER.computeWheelSafeCollider(cfg.importedModel.data, cfg.importedModel, cfg.importBlocks);
+                    // Convert Builder coords -> Default Car local space (attachRoot is pos(0,0.42,0), rot(0,180,0), scale 0.56)
+                    const cx = -col.center[0] * ATTACH_SCALE;
+                    const cy = 0.42 + col.center[1] * ATTACH_SCALE;
+                    const cz = -col.center[2] * ATTACH_SCALE;
+                    const hx = pc.math.clamp(col.halfExtents[0] * ATTACH_SCALE, 0.35, 4.2);
+                    const hy = pc.math.clamp(col.halfExtents[1] * ATTACH_SCALE, 0.25, 2.8);
+                    const hz = pc.math.clamp(col.halfExtents[2] * ATTACH_SCALE, 0.55, 5.8);
+
+                    // Create new CCModAutoCollider FIRST (so compound parent never hits 0 child shapes!)
+                    const oldAuto = st.autoColliderEnt;
+                    const newAuto = new pc.Entity('CCModAutoCollider');
+                    newAuto.setLocalPosition(cx, cy, cz);
+                    newAuto.addComponent('collision', { type: 'box', halfExtents: new pc.Vec3(hx, hy, hz) });
+                    st.entity.addChild(newAuto);
+                    st.autoColliderEnt = newAuto;
+
+                    // Now safely disable original stock capsules & destroy previous auto-collider
+                    for (const oc of st.origColliders) {
+                        if (oc && !oc._destroyed && oc.collision) oc.collision.enabled = false;
+                    }
+                    if (oldAuto && !oldAuto._destroyed) oldAuto.destroy();
+
+                    // 2. Map player-placed Wheel blocks to btRaycastVehicle physics wheels!
+                    if (av && av.getNumWheels && st.baseWheelGeo) {
+                        const wheelBlocks = st.blocks.filter(b => !b.broken && b.def && b.def.wheel);
+                        if (wheelBlocks.length >= 2) {
+                            const wPts = wheelBlocks.map(b => ({
+                                x: -b.lx * ATTACH_SCALE,
+                                y: 0.42 + b.ly * ATTACH_SCALE,
+                                z: -b.lz * ATTACH_SCALE,
+                                r: pc.math.clamp((b.def.wheelRadius || 0.56) * ATTACH_SCALE * 0.92, 0.22, 0.72)
+                            }));
+                            // Compute target corners: 0=FL (+x,+z), 1=FR (-x,+z), 2=RL (+x,-z), 3=RR (-x,-z)
+                            const corners = [
+                                [1, 1], [-1, 1], [1, -1], [-1, -1]
+                            ];
+                            const nw = Math.min(4, av.getNumWheels());
+                            for (let i = 0; i < nw; i++) {
+                                const [sx, sz] = corners[i];
+                                let best = wPts[0], bestScore = -1e9;
+                                for (const wp of wPts) {
+                                    const sc = wp.x * sx * 1.15 + wp.z * sz;
+                                    if (sc > bestScore) { bestScore = sc; best = wp; }
+                                }
+                                // Ensure left/right separation if user placed 2 inline center wheels
+                                let wx = best.x;
+                                if (Math.abs(wx) < 0.18) wx = sx * 0.42;
+                                const wi = av.getWheelInfo(i);
+                                wi.get_m_chassisConnectionPointCS().setValue(wx, best.y + 0.12, best.z);
+                                wi.set_m_wheelsRadius(best.r);
+                                wi.set_m_suspensionRestLength1(0.24);
+                            }
+                            if (av.resetSuspension) av.resetSuspension();
+                        } else {
+                            // Restore default wheel points until user places wheel blocks
+                            this._restoreBaseWheels(st);
+                        }
+                    }
+                } else {
+                    // Restore original stock colliders FIRST, then remove auto-collider!
+                    for (const oc of st.origColliders) {
+                        if (oc && !oc._destroyed && oc.collision) oc.collision.enabled = true;
+                    }
+                    if (st.autoColliderEnt && !st.autoColliderEnt._destroyed) {
+                        st.autoColliderEnt.destroy();
+                    }
+                    st.autoColliderEnt = null;
+                    this._restoreBaseWheels(st);
+                }
+            } catch (e) {}
+        }
+
+        _restoreBaseWheels(st) {
+            try {
+                const av = st.veh && st.veh.ammoVehicle;
+                if (!av || !st.baseWheelGeo) return;
+                const nw = Math.min(av.getNumWheels(), st.baseWheelGeo.length);
+                for (let i = 0; i < nw; i++) {
+                    const g = st.baseWheelGeo[i];
+                    const wi = av.getWheelInfo(i);
+                    wi.get_m_chassisConnectionPointCS().setValue(g.x, g.y, g.z);
+                    wi.set_m_wheelsRadius(g.radius);
+                    wi.set_m_suspensionRestLength1(g.restLen);
+                }
+                if (av.resetSuspension) av.resetSuspension();
+            } catch (e) {}
         }
 
         _applyPieceVisibility(st) {
@@ -1145,22 +1293,25 @@
             }
             st.prevVel.copy(vel);
 
-            // Keep stock car hidden continuously in Custom Craft mode even if original garage script refreshes parts
+            // Keep stock car hidden continuously in Custom Craft & Imported Model modes
             const cfg = this.playerConfigs[st.playerIndex];
-            if (cfg.mode === 'custom') {
+            if (cfg.mode === 'custom' || cfg.mode === 'imported') {
                 const br = st.entity.findByName('Body root');
                 if (br && br.enabled) br.enabled = false;
                 const wh = st.entity.findByName('Wheels');
                 if (wh && wh.enabled) wh.enabled = false;
             }
 
-            // Ensure speedLimits remain uncapped & suspension mass sync applies once ammoVehicle is ready!
+            // Ensure speedLimits remain uncapped & suspension/wheel sync applies once ammoVehicle is ready!
             if (st.veh.speedLimits && st.veh.speedLimits.y < 2000) {
                 st.veh.speedLimits.x = -350;
                 st.veh.speedLimits.y = 2600;
             }
             if (st.veh.ammoVehicle && !st.baseWheelParams) {
                 this._syncPhysicsMass(st, true);
+            }
+            if (st.veh.ammoVehicle && !st.baseWheelGeo) {
+                this._syncImportedColliderAndWheels(st);
             }
 
             // Read player inputs using mappable P1/P2 keybinds (ALL keys remappable!)
@@ -1503,6 +1654,38 @@
                     }
                 }
 
+                // CRASH DUMMY CHAIR (Ragdoll ejection when unbuckled; G-force wobble when attached!)
+                if (d.isDummySeat && !b.dummyEjected && b.vis._animParts && b.vis._animParts.dummy) {
+                    const dm = b.vis._animParts.dummy;
+                    const wb = b.dummyWobble || (b.dummyWobble = { p: 0, r: 0, vp: 0, vr: 0 });
+                    const gKick = Math.min(40, dv * 2.2);
+                    const tgtP = pc.math.clamp(-throttle * 14 - (boost ? 18 : 0) + (dv > 3 ? (Math.random() - 0.5) * gKick * 2 : 0), -42, 42);
+                    const tgtR = pc.math.clamp(-st.steerSmoothed * 26 + (dv > 3 ? (Math.random() - 0.5) * gKick * 2 : 0), -45, 45);
+                    wb.vp += ((tgtP - wb.p) * 32 - wb.vp * 6.5) * dt;
+                    wb.vr += ((tgtR - wb.r) * 32 - wb.vr * 6.5) * dt;
+                    wb.p = pc.math.clamp(wb.p + wb.vp * dt, -50, 50);
+                    wb.r = pc.math.clamp(wb.r + wb.vr * dt, -50, 50);
+                    dm.torso.setLocalEulerAngles(wb.p * 0.65, 0, wb.r * 0.65);
+                    dm.head.setLocalEulerAngles(wb.p * 0.9, 0, wb.r * 0.9);
+                    const armFlail = Math.min(65, Math.abs(wb.vp) * 0.35 + (isGrounded ? 0 : 32));
+                    dm.leftArm.setLocalEulerAngles(-armFlail, 0, 12 + armFlail * 0.4);
+                    dm.rightArm.setLocalEulerAngles(-armFlail, 0, -12 - armFlail * 0.4);
+
+                    // If NOT attached to chair (seatbelt = false), eject as a real multi-limb Ammo ragdoll on crash/flip!
+                    if (!d.seatbelt && st.damageCooldown <= 0) {
+                        const thresh = (d.ejectForce || 26) * 0.52;
+                        const flipped = up.y < 0.22 && horizSpeed > 3.5;
+                        if (dv > thresh || flipped) {
+                            b.dummyEjected = true;
+                            dm.root.enabled = false;
+                            const spawnPos = b.vis.getPosition().clone().add(up.clone().mulScalar(0.55));
+                            const launchVel = vel.clone().add(up.clone().mulScalar(7.5)).add(forward.clone().mulScalar(Math.max(4, dv * 0.35)));
+                            this.queueCrashDummyRagdoll(spawnPos, launchVel, b.color || '#fbc531');
+                            CC_AUDIO.playJump();
+                        }
+                    }
+                }
+
                 // Animations (spinning wheels, props, rotors, minigun barrels, disco balls!)
                 if (b.vis._animParts) {
                     for (const wh of b.vis._animParts.wheels) wh.rotateLocal(-forwardSpeed * 55 * dt, 0, 0);
@@ -1610,6 +1793,162 @@
             }
         }
 
+        // ==================== ARTICULATED AMMO.JS RAGDOLL CRASH DUMMIES ====================
+        queueCrashDummyRagdoll(pos, initVel, color = '#fbc531') {
+            if (!pos || !isFinite(pos.x) || !isFinite(pos.y) || !isFinite(pos.z)) return;
+            if (this.pendingRagdolls.length < 16) {
+                this.pendingRagdolls.push({
+                    pos: pos.clone(),
+                    initVel: initVel ? initVel.clone() : new pc.Vec3(0, 1, 0),
+                    color
+                });
+            }
+        }
+
+        // Hack Spawner: spawn crash dummy ragdolls at relative position in FULL DEFAULT CAR LENGTHS!
+        spawnDummyRelative(fwdCars = 2, rightCars = 0, upCars = 0.5, count = 1) {
+            const p1 = this.orderedVehicles[0];
+            if (!p1 || !p1.entity || p1.entity._destroyed) return 0;
+            const pos = p1.entity.getPosition();
+            const fwd = p1.entity.forward.clone().mulScalar(-1);
+            fwd.y = 0;
+            if (fwd.lengthSq() < 1e-4) fwd.set(0, 0, 1); else fwd.normalize();
+            const rgt = new pc.Vec3(-fwd.z, 0, fwd.x).normalize(); // right vector in XZ plane!
+            const base = pos.clone()
+                .add(fwd.clone().mulScalar((Number(fwdCars) || 0) * DEFAULT_CAR_LENGTH))
+                .add(rgt.clone().mulScalar((Number(rightCars) || 0) * DEFAULT_CAR_LENGTH))
+                .add(new pc.Vec3(0, (Number(upCars) || 0) * DEFAULT_CAR_LENGTH + 0.9, 0));
+
+            const n = pc.math.clamp(parseInt(count, 10) || 1, 1, 10);
+            const palette = ['#fbc531', '#ff9f43', '#f5f6fa', '#00d2d3', '#ff6bcb'];
+            for (let i = 0; i < n; i++) {
+                const colIdx = (i % 5) - Math.min(n - 1, 4) * 0.5;
+                const rowIdx = Math.floor(i / 5);
+                const sp = base.clone()
+                    .add(rgt.clone().mulScalar(colIdx * 0.95))
+                    .add(fwd.clone().mulScalar(rowIdx * 0.95));
+                this.queueCrashDummyRagdoll(sp, new pc.Vec3(0, 0.5, 0), palette[i % palette.length]);
+            }
+            CC_AUDIO.playClick(760);
+            return n;
+        }
+
+        clearRagdolls() {
+            this.pendingRagdolls = [];
+            while (this.ragdolls.length) {
+                this._destroyRagdoll(this.ragdolls.shift());
+            }
+            CC_AUDIO.playDelete();
+        }
+
+        _destroyRagdoll(rg) {
+            if (!rg) return;
+            try {
+                const world = this.app && this.app.systems && this.app.systems.rigidbody && this.app.systems.rigidbody.dynamicsWorld;
+                if (rg.constraints) {
+                    for (const c of rg.constraints) {
+                        if (!c) continue;
+                        if (world) { try { world.removeConstraint(c); } catch (e) {} }
+                        try { Ammo.destroy(c); } catch (e) {}
+                    }
+                }
+                if (rg.entities) {
+                    for (const e of rg.entities) {
+                        if (e && !e._destroyed) e.destroy();
+                    }
+                }
+            } catch (e) {}
+        }
+
+        _spawnRagdollNow(pos, initVel, color = '#fbc531') {
+            try {
+                if (!this.app || !this.app.root || typeof Ammo === 'undefined') return;
+                const rbSys = this.app.systems && this.app.systems.rigidbody;
+                const world = rbSys && rbSys.dynamicsWorld;
+                if (!world) return;
+
+                while (this.ragdolls.length >= 12) {
+                    this._destroyRagdoll(this.ragdolls.shift());
+                }
+
+                const dark = '#1e272e';
+                const entities = [];
+                const constraints = [];
+
+                const makeLimb = (name, shape, size, offset, mass, col, isHead) => {
+                    const e = new pc.Entity('Ragdoll_' + name);
+                    e.setPosition(pos.x + offset[0], pos.y + offset[1], pos.z + offset[2]);
+                    if (shape === 'sphere') {
+                        const vis = new pc.Entity('V');
+                        vis.addComponent('render', { type: 'sphere', castShadows: true });
+                        const m = CC_PARTS.getMat(col, { gloss: 0.6 });
+                        vis.render.meshInstances.forEach(mi => { mi.material = m; });
+                        vis.setLocalScale(size[0] * 2, size[0] * 2, size[0] * 2);
+                        e.addChild(vis);
+                        if (isHead) {
+                            const band = new pc.Entity('Visor');
+                            band.addComponent('render', { type: 'box' });
+                            const dm = CC_PARTS.getMat(dark);
+                            band.render.meshInstances.forEach(mi => { mi.material = dm; });
+                            band.setLocalPosition(0, 0.01, size[0] * 0.85);
+                            band.setLocalScale(size[0] * 1.1, size[0] * 0.35, 0.04);
+                            e.addChild(band);
+                        }
+                        e.addComponent('collision', { type: 'sphere', radius: size[0] });
+                    } else {
+                        const vis = new pc.Entity('V');
+                        vis.addComponent('render', { type: 'box', castShadows: true });
+                        const m = CC_PARTS.getMat(col, { gloss: 0.5 });
+                        vis.render.meshInstances.forEach(mi => { mi.material = m; });
+                        vis.setLocalScale(size[0], size[1], size[2]);
+                        e.addChild(vis);
+                        e.addComponent('collision', { type: 'box', halfExtents: new pc.Vec3(size[0] * 0.5, size[1] * 0.5, size[2] * 0.5) });
+                    }
+                    e.addComponent('rigidbody', {
+                        type: 'dynamic', mass,
+                        friction: 0.55, restitution: 0.35,
+                        linearDamping: 0.08, angularDamping: 0.18
+                    });
+                    this.app.root.addChild(e);
+                    if (e.rigidbody && e.rigidbody.body) {
+                        if (initVel && isFinite(initVel.x)) e.rigidbody.linearVelocity = initVel.clone();
+                        e.rigidbody.angularVelocity = new pc.Vec3((Math.random() - 0.5) * 6, (Math.random() - 0.5) * 6, (Math.random() - 0.5) * 6);
+                    }
+                    entities.push(e);
+                    return e;
+                };
+
+                const link = (a, b, pA, pB) => {
+                    if (!a.rigidbody || !a.rigidbody.body || !b.rigidbody || !b.rigidbody.body) return;
+                    const vA = new Ammo.btVector3(pA[0], pA[1], pA[2]);
+                    const vB = new Ammo.btVector3(pB[0], pB[1], pB[2]);
+                    try {
+                        const c = new Ammo.btPoint2PointConstraint(a.rigidbody.body, b.rigidbody.body, vA, vB);
+                        world.addConstraint(c, true);
+                        constraints.push(c);
+                    } finally {
+                        Ammo.destroy(vA);
+                        Ammo.destroy(vB);
+                    }
+                };
+
+                const torso = makeLimb('Torso', 'box', [0.36, 0.52, 0.22], [0, 0, 0], 16, color, false);
+                const head  = makeLimb('Head', 'sphere', [0.18], [0, 0.46, 0], 6, color, true);
+                const armL  = makeLimb('ArmL', 'box', [0.12, 0.46, 0.12], [-0.28, 0.04, 0], 4, dark, false);
+                const armR  = makeLimb('ArmR', 'box', [0.12, 0.46, 0.12], [0.28, 0.04, 0], 4, dark, false);
+                const legL  = makeLimb('LegL', 'box', [0.14, 0.54, 0.14], [-0.11, -0.55, 0], 6, dark, false);
+                const legR  = makeLimb('LegR', 'box', [0.14, 0.54, 0.14], [0.11, -0.55, 0], 6, dark, false);
+
+                link(torso, head, [0, 0.27, 0], [0, -0.19, 0]);
+                link(torso, armL, [-0.20, 0.20, 0], [0, 0.22, 0]);
+                link(torso, armR, [0.20, 0.20, 0], [0, 0.22, 0]);
+                link(torso, legL, [-0.11, -0.27, 0], [0, 0.26, 0]);
+                link(torso, legR, [0.11, -0.27, 0], [0, 0.26, 0]);
+
+                this.ragdolls.push({ entities, constraints, life: 45 });
+            } catch (e) {}
+        }
+
         // ==================== FULL-SCREEN BUILDER INTEGRATION ====================
         openBuilder(playerIdx) {
             if (this.builderOpen) return;
@@ -1642,9 +1981,11 @@
             }
 
             const cfg = this.playerConfigs[pIdx];
-            const blocks = cfg.mode === 'custom' ? cfg.customBlocks : cfg.attachBlocks;
+            const blocks = cfg.mode === 'custom'
+                ? cfg.customBlocks
+                : (cfg.mode === 'imported' ? cfg.importBlocks : cfg.attachBlocks);
             const liveSt = this.orderedVehicles[pIdx];
-            CC_BUILDER.open(pIdx, { mode: cfg.mode, blocks }, liveSt ? liveSt.veh : null);
+            CC_BUILDER.open(pIdx, { mode: cfg.mode, blocks, importedModel: cfg.importedModel }, liveSt ? liveSt.veh : null);
 
             if (window.CC_MOD_UI) {
                 CC_MOD_UI.showBuilder(this.orderedVehicles.length >= 2, pIdx, cfg.mode);
@@ -1658,11 +1999,16 @@
             const cfg = this.playerConfigs[pIdx];
             // Save current mode's blocks before switching!
             if (cfg.mode === 'custom') cfg.customBlocks = CC_BUILDER.getBlueprint();
-            else cfg.attachBlocks = CC_BUILDER.getBlueprint();
+            else if (cfg.mode === 'imported') {
+                cfg.importBlocks = CC_BUILDER.getBlueprint();
+                cfg.importedModel = CC_BUILDER.importedModel;
+            } else cfg.attachBlocks = CC_BUILDER.getBlueprint();
 
             cfg.mode = newMode;
-            const nextBlocks = newMode === 'custom' ? cfg.customBlocks : cfg.attachBlocks;
-            CC_BUILDER.setBuildMode(newMode, nextBlocks);
+            const nextBlocks = newMode === 'custom'
+                ? cfg.customBlocks
+                : (newMode === 'imported' ? cfg.importBlocks : cfg.attachBlocks);
+            CC_BUILDER.setBuildMode(newMode, nextBlocks, cfg.importedModel);
             if (window.CC_MOD_UI) CC_MOD_UI.showBuilder(this.orderedVehicles.length >= 2, pIdx, newMode);
             CC_AUDIO.playClick(680);
         }
@@ -1673,12 +2019,17 @@
             const curIdx = CC_BUILDER.editingPlayer;
             const curCfg = this.playerConfigs[curIdx];
             if (curCfg.mode === 'custom') curCfg.customBlocks = CC_BUILDER.getBlueprint();
-            else curCfg.attachBlocks = CC_BUILDER.getBlueprint();
+            else if (curCfg.mode === 'imported') {
+                curCfg.importBlocks = CC_BUILDER.getBlueprint();
+                curCfg.importedModel = CC_BUILDER.importedModel;
+            } else curCfg.attachBlocks = CC_BUILDER.getBlueprint();
 
             const nextCfg = this.playerConfigs[newIdx];
             const liveSt = this.orderedVehicles[newIdx];
-            const blocks = nextCfg.mode === 'custom' ? nextCfg.customBlocks : nextCfg.attachBlocks;
-            CC_BUILDER.open(newIdx, { mode: nextCfg.mode, blocks }, liveSt ? liveSt.veh : null);
+            const blocks = nextCfg.mode === 'custom'
+                ? nextCfg.customBlocks
+                : (nextCfg.mode === 'imported' ? nextCfg.importBlocks : nextCfg.attachBlocks);
+            CC_BUILDER.open(newIdx, { mode: nextCfg.mode, blocks, importedModel: nextCfg.importedModel }, liveSt ? liveSt.veh : null);
             if (window.CC_MOD_UI) CC_MOD_UI.showBuilder(this.orderedVehicles.length >= 2, newIdx, nextCfg.mode);
             CC_AUDIO.playClick(680);
         }
@@ -1690,7 +2041,10 @@
             const cfg = this.playerConfigs[pIdx];
             cfg.mode = res.mode;
             if (res.mode === 'custom') cfg.customBlocks = res.blocks;
-            else cfg.attachBlocks = res.blocks;
+            else if (res.mode === 'imported') {
+                cfg.importBlocks = res.blocks;
+                cfg.importedModel = res.importedModel;
+            } else cfg.attachBlocks = res.blocks;
 
             this.builderOpen = false;
 
@@ -1916,11 +2270,17 @@
                 this._updateVehicleMod(st, dt);
             }
 
-            // Spawn any deferred rigidbody debris safely OUTSIDE Ammo's physics contact step!
+            // Spawn any deferred rigidbody debris & ragdoll dummies safely OUTSIDE Ammo's physics step!
             if (this.pendingDebris.length) {
                 const batch = this.pendingDebris.splice(0, this.pendingDebris.length);
                 for (const d of batch) {
                     this._spawnBlockDebris(d.partId, d.color, d.pos, d.rot, d.initVel, d.blastOrigin, d.partMass);
+                }
+            }
+            if (this.pendingRagdolls.length) {
+                const rBatch = this.pendingRagdolls.splice(0, this.pendingRagdolls.length);
+                for (const r of rBatch) {
+                    this._spawnRagdollNow(r.pos, r.initVel, r.color);
                 }
             }
 
@@ -1995,6 +2355,15 @@
                 if (d.life <= 0) {
                     if (d.entity && !d.entity._destroyed) d.entity.destroy();
                     this.debris.splice(i, 1);
+                }
+            }
+
+            for (let i = this.ragdolls.length - 1; i >= 0; i--) {
+                const rg = this.ragdolls[i];
+                rg.life -= dt;
+                if (rg.life <= 0) {
+                    this._destroyRagdoll(rg);
+                    this.ragdolls.splice(i, 1);
                 }
             }
         }

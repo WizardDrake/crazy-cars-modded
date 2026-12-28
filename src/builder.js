@@ -30,10 +30,15 @@
             this.app = null;
             this.active = false;
             this.editingPlayer = 0; // 0 = P1, 1 = P2
-            this.buildMode = 'attach'; // 'attach' (Mode 1: Stock Car + parts) | 'custom' (Mode 2: Brand-New Craft)
+            this.buildMode = 'attach'; // 'attach' | 'custom' | 'imported'
             this.root = null;
             this.blocksRoot = null;
             this.stockPreviewRoot = null;
+            this.importPreviewRoot = null;
+            this.autoColliderPreview = null;
+            this.importedModel = null;
+            this._importAnchorCells = [];
+            this.showColliderPreview = true;
             this.ghostRoot = null;
             this.mirrorGhostRoot = null;
             this.mirrorPlaneEntity = null;
@@ -174,6 +179,20 @@
             this.stockPreviewRoot = new pc.Entity('StockCarPreview');
             root.addChild(this.stockPreviewRoot);
 
+            // Imported 3D Model Preview Root (visible when buildMode === 'imported')
+            this.importPreviewRoot = new pc.Entity('ImportedModelPreview');
+            root.addChild(this.importPreviewRoot);
+
+            // Translucent green Wheel-Safe Auto-Collider Preview Box (for Imported Model mode!)
+            const colPrev = new pc.Entity('AutoColliderPreview');
+            colPrev.addComponent('render', { type: 'box' });
+            colPrev.render.meshInstances.forEach(mi => {
+                mi.material = CC_PARTS.getMat('#2ee56e', { emissive: '#2ee56e', emissiveIntensity: 1.0, opacity: 0.16 });
+            });
+            colPrev.enabled = false;
+            root.addChild(colPrev);
+            this.autoColliderPreview = colPrev;
+
             this.blocksRoot = new pc.Entity('PlacedBlocks');
             root.addChild(this.blocksRoot);
 
@@ -279,10 +298,88 @@
             }
         }
 
+        _refreshImportedPreview() {
+            if (!this.importPreviewRoot) return;
+            while (this.importPreviewRoot.children.length) {
+                this.importPreviewRoot.children[0].destroy();
+            }
+            this._importAnchorCells = [];
+            const active = this.buildMode === 'imported' && this.importedModel && this.importedModel.data && window.CC_IMPORTER;
+            this.importPreviewRoot.enabled = !!active;
+            if (!active) {
+                if (this.autoColliderPreview) this.autoColliderPreview.enabled = false;
+                return;
+            }
+            const ent = CC_IMPORTER.buildModelEntity(this.importedModel.data, this.importedModel);
+            if (ent) this.importPreviewRoot.addChild(ent);
+
+            // Generate grid snap anchor cells inside the imported model bounds so players can snap wheels & parts cleanly onto it!
+            const b = CC_IMPORTER.getTransformedBounds(this.importedModel.data, this.importedModel);
+            const x0 = Math.max(-GRID_HALF_X, Math.floor(b.min[0]));
+            const x1 = Math.min(GRID_HALF_X, Math.ceil(b.max[0]));
+            const y0 = Math.max(0, Math.floor(b.min[1]));
+            const y1 = Math.min(GRID_MAX_Y, Math.ceil(b.max[1]));
+            const z0 = Math.max(-GRID_HALF_Z, Math.floor(b.min[2]));
+            const z1 = Math.min(GRID_HALF_Z, Math.ceil(b.max[2]));
+            for (let x = x0; x <= x1; x++) {
+                for (let y = y0; y <= y1; y++) {
+                    for (let z = z0; z <= z1; z++) {
+                        // Only keep shell cells to keep raycasting instant
+                        if (x === x0 || x === x1 || y === y0 || y === y1 || z === z0 || z === z1) {
+                            this._importAnchorCells.push({ x, y, z, isStockAnchor: true });
+                        }
+                    }
+                }
+            }
+            this._refreshAutoColliderPreview();
+        }
+
+        _refreshAutoColliderPreview() {
+            if (!this.autoColliderPreview || this.autoColliderPreview._destroyed) return;
+            const show = this.buildMode === 'imported' && this.showColliderPreview && this.importedModel && this.importedModel.data && window.CC_IMPORTER;
+            if (!show) {
+                this.autoColliderPreview.enabled = false;
+                return;
+            }
+            const col = CC_IMPORTER.computeWheelSafeCollider(this.importedModel.data, this.importedModel, this.blocks);
+            this.autoColliderPreview.setLocalPosition(col.center[0], col.center[1], col.center[2]);
+            this.autoColliderPreview.setLocalScale(col.halfExtents[0] * 2, col.halfExtents[1] * 2, col.halfExtents[2] * 2);
+            this.autoColliderPreview.enabled = true;
+        }
+
+        setImportedModel(modelData) {
+            this.importedModel = {
+                data: modelData,
+                scale: 1.0,
+                rot: [0, 0, 0],
+                offsetY: 0.35,
+                color: this.selectedColor || '#00a8ff',
+                useTint: false
+            };
+            this._refreshImportedPreview();
+            // Switch straight to Wheels so player can immediately define wheel locations!
+            this.setSelectedPart('arcade_wheel');
+            if (this.onBlueprintChanged) this.onBlueprintChanged(this.blocks, this.buildMode);
+        }
+
+        updateImportedTransform(patch) {
+            if (!this.importedModel) return;
+            Object.assign(this.importedModel, patch);
+            this._refreshImportedPreview();
+            if (this.onBlueprintChanged) this.onBlueprintChanged(this.blocks, this.buildMode);
+        }
+
+        toggleColliderPreview() {
+            this.showColliderPreview = !this.showColliderPreview;
+            this._refreshAutoColliderPreview();
+            return this.showColliderPreview;
+        }
+
         open(playerIndex, configObj, liveVehicle) {
             this._ensureArena();
             this.editingPlayer = playerIndex;
             this.buildMode = (configObj && configObj.mode) || 'attach';
+            this.importedModel = (configObj && configObj.importedModel) || null;
             this._liveVehicleRef = liveVehicle || null;
             this.active = true;
             this.root.enabled = true;
@@ -293,17 +390,20 @@
             this.camDist = 14.5;
             this.camTarget.set(0, 1.4, 0);
             this._refreshStockCarPreview(liveVehicle);
+            this._refreshImportedPreview();
             this.loadBlocks((configObj && configObj.blocks) || [], false);
             this.rebuildGhosts();
             this._updateCamera();
         }
 
-        setBuildMode(newMode, blocksForMode) {
+        setBuildMode(newMode, blocksForMode, importedModel) {
             this._ensureArena();
             this.buildMode = newMode;
+            if (importedModel !== undefined) this.importedModel = importedModel;
             this.undoStack = [];
             this.redoStack = [];
             this._refreshStockCarPreview(this._liveVehicleRef);
+            this._refreshImportedPreview();
             this.loadBlocks(blocksForMode || [], false);
             this.rebuildGhosts();
         }
@@ -313,7 +413,8 @@
             this.root.enabled = false;
             return {
                 mode: this.buildMode,
-                blocks: this.getBlueprint()
+                blocks: this.getBlueprint(),
+                importedModel: this.importedModel
             };
         }
 
@@ -361,6 +462,7 @@
             }
             this._updateCoM();
             this._syncSelectionVisual();
+            this._refreshAutoColliderPreview();
             if (this.onBlueprintChanged) this.onBlueprintChanged(this.blocks, this.buildMode);
         }
 
@@ -509,8 +611,8 @@
 
         clearBuild() {
             this._pushUndo();
-            if (this.buildMode === 'attach') {
-                // Pure stock car with 0 attached parts!
+            if (this.buildMode === 'attach' || this.buildMode === 'imported') {
+                // Clear all placed blocks (keeps stock car or imported model intact!)
                 this.loadBlocks([], false);
             } else {
                 this.loadBlocks([{ x: 0, y: 1, z: 0, id: 'pilot_seat', color: this.selectedColor, rot: [0, 0, 0] }], false);
@@ -633,9 +735,12 @@
                 }
             }
 
-            // In Attach to Stock Car mode, ALSO raycast against stock car anchor hull so parts snap directly onto roof/hood/sides/trunk!
-            if (this.buildMode === 'attach') {
-                for (const sc of STOCK_CAR_CELLS) {
+            // In Attach to Stock Car OR Imported Model mode, ALSO raycast against hull anchor cells so parts/wheels snap cleanly!
+            const anchors = this.buildMode === 'attach'
+                ? STOCK_CAR_CELLS
+                : (this.buildMode === 'imported' ? this._importAnchorCells : null);
+            if (anchors && anchors.length) {
+                for (const sc of anchors) {
                     const res = this._rayAABB(ro, rd, sc.x - 0.5, sc.y - 0.5, sc.z - 0.5, sc.x + 0.5, sc.y + 0.5, sc.z + 0.5);
                     if (res && res.t > 0.05 && res.t < bestT) {
                         bestT = res.t; hitBlock = sc; hitNormal = res.normal;
