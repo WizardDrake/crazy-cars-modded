@@ -882,12 +882,55 @@ html, body {
     padding: 12px 14px;
 }
 .cc-key-col h4 { margin: 0 0 8px; color: var(--accent-cyan); }
-.cc-key-line { display: flex; justify-content: space-between; padding: 4px 0; border-bottom: 1px solid rgba(255, 255, 255, 0.06); }
+.cc-key-line { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 5px 0; border-bottom: 1px solid rgba(255, 255, 255, 0.06); }
 .cc-kbd {
     background: rgba(255, 255, 255, 0.14);
     border-radius: 5px;
-    padding: 1px 6px;
+    padding: 2px 8px;
     font-weight: 800;
     font-size: 11.5px;
     color: var(--accent-gold);
+}
+.cc-kbd-remap {
+    border: 1px solid rgba(255, 211, 42, 0.45);
+    cursor: pointer;
+    min-width: 68px;
+    text-align: center;
+    transition: background 0.14s, border-color 0.14s, transform 0.1s;
+}
+.cc-kbd-remap:hover {
+    background: rgba(255, 211, 42, 0.25);
+    border-color: var(--accent-gold);
+}
+.cc-key-listening {
+    background: rgba(0, 229, 255, 0.3) !important;
+    border-color: var(--accent-cyan) !important;
+    color: #fff !important;
+    box-shadow: 0 0 12px rgba(0, 229, 255, 0.5);
+}
+.cc-key-tip {
+    background: rgba(0, 229, 255, 0.1);
+    border: 1px solid rgba(0, 229, 255, 0.28);
+    border-radius: 10px;
+    padding: 9px 12px;
+    font-size: 12px;
+    color: var(--text-main);
+    line-height: 1.4;
+    margin-bottom: 12px;
+}
+.be-key-row {
+    display: flex;
+    gap: 5px;
+    align-items: center;
+}
+.be-key-btn {
+    flex: 1;
+    min-height: 30px !important;
+    padding: 4px 8px !important;
+    font-size: 11.5px !important;
+}
+.be-key-clr {
+    min-height: 30px !important;
+    padding: 4px 8px !important;
+    font-size: 11px !important;
 }

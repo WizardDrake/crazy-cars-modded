@@ -390,13 +390,15 @@
             const blk = this.getSelectedBlock();
             if (!blk) return;
             if (!blk.props) blk.props = {};
-            blk.props[key] = value;
+            if (value === '' || value === null || value === undefined) delete blk.props[key];
+            else blk.props[key] = value;
             // Mirror property edit to symmetric twin if Mirror Mode is ON!
             if (this.mirrorMode && blk.x !== 0) {
                 const twin = this.blocks.find(b => b.x === -blk.x && b.y === blk.y && b.z === blk.z && b.id === blk.id);
                 if (twin) {
                     if (!twin.props) twin.props = {};
-                    twin.props[key] = value;
+                    if (value === '' || value === null || value === undefined) delete twin.props[key];
+                    else twin.props[key] = value;
                 }
             }
             if (this.onBlueprintChanged) this.onBlueprintChanged(this.blocks, this.buildMode);
@@ -819,6 +821,7 @@
             // Capture phase keydown so WASD/Arrows pan builder without leaking to original game!
             window.addEventListener('keydown', e => {
                 if (!this.active) return;
+                if (window.CC_KEY_CAPTURE_ACTIVE) return;
                 if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
                 const k = e.key.toLowerCase();
                 if (k === 'b' || k === 'escape') return; // handled by mod-engine toggle

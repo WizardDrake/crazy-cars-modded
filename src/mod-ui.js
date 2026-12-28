@@ -16,11 +16,63 @@
 
         init(callbacks) {
             this.cb = callbacks;
+            this._activeKeyCaptureCleanup = null;
             this._injectDOM();
             this._wireEvents();
             this.renderBuilderCatalog();
             this.renderSwatches();
             this.syncToggles();
+            this.syncKeyHints();
+        }
+
+        _cancelKeyCapture() {
+            if (this._activeKeyCaptureCleanup) {
+                this._activeKeyCaptureCleanup();
+                this._activeKeyCaptureCleanup = null;
+            }
+            window.CC_KEY_CAPTURE_ACTIVE = false;
+        }
+
+        _startKeyCapture(btnEl, onCaptured, onCancel) {
+            this._cancelKeyCapture();
+            window.CC_KEY_CAPTURE_ACTIVE = true;
+            const prevText = btnEl.textContent;
+            btnEl.textContent = 'Press any key... (Esc)';
+            btnEl.classList.add('cc-key-listening');
+
+            const cleanup = () => {
+                window.removeEventListener('keydown', onKey, true);
+                window.CC_KEY_CAPTURE_ACTIVE = false;
+                btnEl.classList.remove('cc-key-listening');
+                this._activeKeyCaptureCleanup = null;
+            };
+            const onKey = e => {
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                if (e.repeat) return;
+                cleanup();
+                if (e.code === 'Escape') {
+                    btnEl.textContent = prevText;
+                    if (onCancel) onCancel();
+                    return;
+                }
+                CC_AUDIO.playClick(820);
+                onCaptured(e.code);
+            };
+            this._activeKeyCaptureCleanup = () => {
+                cleanup();
+                btnEl.textContent = prevText;
+            };
+            window.addEventListener('keydown', onKey, true);
+        }
+
+        syncKeyHints() {
+            const hint = document.getElementById('mp-hint');
+            if (!hint || !window.CC_MOD) return;
+            const p1 = CC_MOD.keybinds[0];
+            const eng = CC_MOD.formatKeyCode(p1.boost);
+            const fire = CC_MOD.formatKeyCode(p1.fire);
+            hint.textContent = `Drag/J-U: Cam (C Reset) • ${eng}: Engines • ${fire}: Fire • B: Builder • ⌨️ Remap`;
         }
 
         _blur(el) { if (el && el.blur) el.blur(); }
@@ -403,10 +455,12 @@
         }
 
         hideBuilder() {
+            this._cancelKeyCapture();
             document.getElementById('cc-builder-ui').classList.add('hidden');
             if (this.barCollapsed) document.getElementById('m-btn-expand').classList.remove('hidden');
             else document.getElementById('cc-mod-bar').classList.remove('hidden');
             this.syncToggles();
+            this.syncKeyHints();
         }
 
         renderBuilderCatalog() {
@@ -497,17 +551,53 @@
                 const curVal = (blk.props && blk.props[f.key] !== undefined) ? blk.props[f.key] : f.def;
                 const row = document.createElement('div');
                 row.className = 'be-row';
-                if (f.type === 'select') {
+                if (f.type === 'keybind') {
+                    row.innerHTML = `<label><span>${f.label}</span></label>`;
+                    const wrap = document.createElement('div');
+                    wrap.className = 'be-key-row';
+                    const btn = document.createElement('button');
+                    btn.className = 'cc-btn be-key-btn' + (curVal ? ' cc-btn-on' : '');
+                    btn.textContent = curVal ? `⌨️ ${CC_MOD.formatKeyCode(curVal)}` : 'Default (Click to Map)';
+                    btn.onclick = e => {
+                        e.stopPropagation();
+                        this._startKeyCapture(btn, code => {
+                            CC_BUILDER.setBlockProp(f.key, code);
+                            this.renderPartEditor(CC_BUILDER.getSelectedBlock());
+                        });
+                    };
+                    wrap.appendChild(btn);
+                    if (curVal) {
+                        const clr = document.createElement('button');
+                        clr.className = 'cc-btn cc-btn-danger be-key-clr';
+                        clr.title = 'Clear custom keybind (revert to Default)';
+                        clr.textContent = '✕';
+                        clr.onclick = e => {
+                            e.stopPropagation();
+                            this._cancelKeyCapture();
+                            CC_BUILDER.setBlockProp(f.key, '');
+                            CC_AUDIO.playClick(460);
+                            this.renderPartEditor(CC_BUILDER.getSelectedBlock());
+                        };
+                        wrap.appendChild(clr);
+                    }
+                    row.appendChild(wrap);
+                } else if (f.type === 'select') {
                     row.innerHTML = `<label><span>${f.label}</span></label>`;
                     const sel = document.createElement('select');
                     sel.className = 'be-select';
                     for (const opt of f.options) {
                         const o = document.createElement('option');
-                        o.value = opt.value; o.textContent = opt.label;
+                        o.value = String(opt.value); o.textContent = opt.label;
                         if (opt.value === curVal) o.selected = true;
                         sel.appendChild(o);
                     }
-                    sel.onchange = () => { CC_BUILDER.setBlockProp(f.key, sel.value); CC_AUDIO.playClick(680); };
+                    sel.onchange = () => {
+                        let v = sel.value;
+                        if (v === 'true') v = true;
+                        else if (v === 'false') v = false;
+                        CC_BUILDER.setBlockProp(f.key, v);
+                        CC_AUDIO.playClick(680);
+                    };
                     row.appendChild(sel);
                 } else {
                     const fmt = v => Number.isInteger(f.step) ? Math.round(v) : Number(v).toFixed(f.step < 0.1 ? 2 : 1);
@@ -621,44 +711,82 @@
         }
 
         openKeysModal() {
-            const div = document.createElement('div');
-            div.className = 'cc-keys-grid';
-            div.innerHTML = `
-                <div class="cc-key-col">
-                    <h4>🚗 Player 1 (Original + Mod Controls)</h4>
-                    <div class="cc-key-line"><span>Drive / Steer (Original)</span><span class="cc-kbd">W A S D</span></div>
-                    <div class="cc-key-line"><span>Original Garage / Stock Cars</span><span class="cc-kbd">Esc</span></div>
-                    <div class="cc-key-line"><span>Rockets / Jets / Warp Boost</span><span class="cc-kbd">Left Shift</span></div>
-                    <div class="cc-key-line"><span>Fire Weapons (With Recoil!)</span><span class="cc-kbd">F</span></div>
-                    <div class="cc-key-line"><span>Jump Pistons / Drift</span><span class="cc-kbd">Space</span></div>
-                    <div class="cc-key-line"><span>Plane Pitch / Heli Up-Down</span><span class="cc-kbd">Q / E</span></div>
-                    <div class="cc-key-line"><span>Alien Tractor Beam</span><span class="cc-kbd">G</span></div>
-                    <div class="cc-key-line"><span>Rotate Driving Camera 360°</span><span class="cc-kbd">Drag / J-U / Scroll</span></div>
-                    <div class="cc-key-line"><span>Reset Camera Behind Car</span><span class="cc-kbd">C / Double-Click</span></div>
-                    <div class="cc-key-line"><span>Respawn &amp; Repair Parts</span><span class="cc-kbd">R</span></div>
-                </div>
-                <div class="cc-key-col">
-                    <h4 style="color:var(--accent-orange)">🏎️ Player 2 (Original 2P Split-Screen)</h4>
-                    <div class="cc-key-line"><span>Drive / Steer (Original)</span><span class="cc-kbd">Arrow Keys</span></div>
-                    <div class="cc-key-line"><span>Rockets / Jets / Warp Boost</span><span class="cc-kbd">Right Shift / /</span></div>
-                    <div class="cc-key-line"><span>Fire Weapons (With Recoil!)</span><span class="cc-kbd">M / . / RCtrl</span></div>
-                    <div class="cc-key-line"><span>Jump Pistons</span><span class="cc-kbd">,</span></div>
-                    <div class="cc-key-line"><span>Plane Pitch / Heli Up-Down</span><span class="cc-kbd">K / I</span></div>
-                    <div class="cc-key-line"><span>Alien Tractor Beam</span><span class="cc-kbd">L</span></div>
-                    <div class="cc-key-line"><span>Respawn &amp; Repair Parts</span><span class="cc-kbd">Enter</span></div>
-                </div>
-                <div class="cc-key-col" style="grid-column: 1 / -1;">
-                    <h4 style="color:var(--accent-gold)">🔧 Full-Screen Builder (Attach to Stock Car OR Brand-New Craft)</h4>
-                    <div class="cc-key-line"><span>Open / Launch Full-Screen Builder</span><span class="cc-kbd">B</span></div>
-                    <div class="cc-key-line"><span>Place / Delete / Paint / Orbit / Edit Part</span><span class="cc-kbd">1 / 2 / 3 / 4 / 5</span></div>
-                    <div class="cc-key-line"><span>Rotate Part (Yaw / Pitch / Roll)</span><span class="cc-kbd">R / T / Y</span></div>
-                    <div class="cc-key-line"><span>Toggle Mirror Symmetry</span><span class="cc-kbd">M</span></div>
-                </div>
-            `;
-            this._openModal('⌨️ Controls (Original Game + Mod Parts)', div);
+            const wrap = document.createElement('div');
+            const bindRows = [
+                { action: 'boost', label: '🚀 Engines / Rockets / Jets (Boost)' },
+                { action: 'fire', label: '💥 Fire Weapons (With Recoil!)' },
+                { action: 'jump', label: '🦘 Jump Pistons' },
+                { action: 'pitchUp', label: '✈️ Plane Pitch Up / Heli Up' },
+                { action: 'pitchDown', label: '✈️ Plane Pitch Down / Heli Down' },
+                { action: 'special', label: '👽 Alien Tractor Beam' }
+            ];
+            const render = () => {
+                const p1 = CC_MOD.keybinds[0];
+                const p2 = CC_MOD.keybinds[1];
+                const makeBindLines = (pIdx, kb) => bindRows.map(r => `
+                    <div class="cc-key-line">
+                        <span>${r.label}</span>
+                        <button class="cc-kbd cc-kbd-remap" data-p="${pIdx}" data-act="${r.action}" title="Click to remap key">${CC_MOD.formatKeyCode(kb[r.action])}</button>
+                    </div>
+                `).join('');
+
+                wrap.innerHTML = `
+                    <div class="cc-key-tip">
+                        💡 <b>Click any yellow key button below</b> to remap your global Engine &amp; Weapon keys — OR open <b>Builder [B] → ⚙️ Edit Part [5]</b> to map <b>individual engines/rockets/rotors/hover jets/weapons</b> to their own separate keys (with Hold or Toggle)!
+                    </div>
+                    <div class="cc-keys-grid">
+                        <div class="cc-key-col">
+                            <h4>🚗 Player 1 Controls</h4>
+                            <div class="cc-key-line"><span>Drive / Steer (Original)</span><span class="cc-kbd">W A S D</span></div>
+                            <div class="cc-key-line"><span>Original Garage / Stock Cars</span><span class="cc-kbd">Esc</span></div>
+                            ${makeBindLines(0, p1)}
+                            <div class="cc-key-line"><span>Rotate Driving Camera 360°</span><span class="cc-kbd">Drag / J-U / Scroll</span></div>
+                            <div class="cc-key-line"><span>Reset Camera Behind Car</span><span class="cc-kbd">C / Double-Click</span></div>
+                            <div class="cc-key-line"><span>Respawn &amp; Repair Parts</span><span class="cc-kbd">R</span></div>
+                        </div>
+                        <div class="cc-key-col">
+                            <h4 style="color:var(--accent-orange)">🏎️ Player 2 (Split-Screen)</h4>
+                            <div class="cc-key-line"><span>Drive / Steer (Original)</span><span class="cc-kbd">Arrow Keys</span></div>
+                            ${makeBindLines(1, p2)}
+                            <div class="cc-key-line"><span>Respawn &amp; Repair Parts</span><span class="cc-kbd">Enter</span></div>
+                        </div>
+                        <div class="cc-key-col" style="grid-column: 1 / -1;">
+                            <h4 style="color:var(--accent-gold)">🔧 Full-Screen Builder</h4>
+                            <div class="cc-key-line"><span>Open / Launch Full-Screen Builder</span><span class="cc-kbd">B</span></div>
+                            <div class="cc-key-line"><span>Place / Delete / Paint / Orbit / Edit Part</span><span class="cc-kbd">1 / 2 / 3 / 4 / 5</span></div>
+                            <div class="cc-key-line"><span>Rotate Part (Yaw / Pitch / Roll)</span><span class="cc-kbd">R / T / Y</span></div>
+                            <div class="cc-key-line"><span>Toggle Mirror Symmetry</span><span class="cc-kbd">M</span></div>
+                        </div>
+                    </div>
+                    <div style="margin-top:12px;display:flex;justify-content:flex-end;">
+                        <button class="cc-btn" id="btn-reset-keys">↺ Reset Default Keys</button>
+                    </div>
+                `;
+                wrap.querySelectorAll('.cc-kbd-remap').forEach(btn => {
+                    btn.onclick = e => {
+                        e.stopPropagation();
+                        const pIdx = parseInt(btn.dataset.p, 10);
+                        const act = btn.dataset.act;
+                        this._startKeyCapture(btn, code => {
+                            CC_MOD.setKeybind(pIdx, act, code);
+                            render();
+                        });
+                    };
+                });
+                const rst = wrap.querySelector('#btn-reset-keys');
+                if (rst) rst.onclick = () => {
+                    this._cancelKeyCapture();
+                    CC_MOD.resetKeybinds();
+                    CC_AUDIO.playClick(520);
+                    render();
+                };
+            };
+            render();
+            this._openModal('⌨️ Controls & Mappable Engine Keys', wrap);
         }
 
         _openModal(title, node) {
+            this._cancelKeyCapture();
             document.getElementById('cc-modal-title').textContent = title;
             const b = document.getElementById('cc-modal-body');
             b.innerHTML = '';
@@ -667,6 +795,7 @@
         }
 
         closeModal() {
+            this._cancelKeyCapture();
             document.getElementById('cc-modal-backdrop').classList.add('hidden');
         }
     }

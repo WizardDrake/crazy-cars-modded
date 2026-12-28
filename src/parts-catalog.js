@@ -1275,16 +1275,38 @@
                 type: 'select',
                 def: d.thrustMode || 'boost',
                 options: [
-                    { value: 'boost', label: 'Boost (Shift)' },
+                    { value: 'boost', label: 'Engines / Boost Key' },
                     { value: 'throttle', label: 'Throttle (W/S)' },
                     { value: 'always', label: 'Always On!' },
                     { value: 'water', label: 'Water Only' }
+                ]
+            });
+            fields.push({ key: 'customKey', label: '⌨️ Custom Keybind', type: 'keybind', def: '' });
+            fields.push({
+                key: 'keyToggle',
+                label: '🔄 Key Behavior',
+                type: 'select',
+                def: false,
+                options: [
+                    { value: false, label: 'Hold Key' },
+                    { value: true, label: 'Toggle ON / OFF' }
                 ]
             });
             if (d.liftBonus) add('liftBonus', '⬆️ Lift Bonus', 0, 100, 2, d.liftBonus);
         }
         // Weapons (Recoil, Damage, Fire Rate, Shot Speed, Blast!)
         if (d.weapon) {
+            fields.push({ key: 'customKey', label: '⌨️ Custom Fire Key', type: 'keybind', def: '' });
+            fields.push({
+                key: 'keyToggle',
+                label: '🔄 Key Behavior',
+                type: 'select',
+                def: false,
+                options: [
+                    { value: false, label: 'Hold Key' },
+                    { value: true, label: 'Toggle Auto-Fire' }
+                ]
+            });
             add('recoil', '💨 Recoil Force', 0, 500, 5, d.recoil || 30);
             add('damage', '💥 Damage', 5, 500, 5, d.damage || 30);
             add('fireRate', '🔥 Fire Rate (/s)', 0.2, 25, 0.2, d.fireRate || 2);
@@ -1306,12 +1328,37 @@
             add('wingLift', '🪽 Wing Lift', 0, 18, 0.2, d.wingLift || 2.0);
             add('controlAuthority', '🎚️ Flight Control', 0, 8, 0.2, d.controlAuthority || 0.8);
         }
-        if (d.rotor) add('rotorLift', '🚁 Rotor Lift', 10, 350, 5, d.rotorLift || 65);
+        if (d.rotor) {
+            add('rotorLift', '🚁 Rotor Lift', 10, 350, 5, d.rotorLift || 65);
+            fields.push({ key: 'customKey', label: '⌨️ Custom Rotor Key', type: 'keybind', def: '' });
+            fields.push({
+                key: 'keyToggle',
+                label: '🔄 Key Behavior',
+                type: 'select',
+                def: false,
+                options: [
+                    { value: false, label: 'Hold Key' },
+                    { value: true, label: 'Toggle ON / OFF' }
+                ]
+            });
+        }
         if (d.hoverJet) {
             add('hoverHeight', '📏 Hover Height', 1, 15, 0.5, d.hoverHeight || 3.4);
             add('hoverPower', '⬇️ Hover Power', 10, 300, 5, d.hoverPower || 62);
+            fields.push({ key: 'customKey', label: '⌨️ Custom Hover Key', type: 'keybind', def: '' });
+            fields.push({
+                key: 'keyToggle',
+                label: '🔄 Key Behavior',
+                type: 'select',
+                def: true,
+                options: [
+                    { value: false, label: 'Hold Key' },
+                    { value: true, label: 'Toggle ON / OFF' }
+                ]
+            });
         }
         if (d.jumper) {
+            fields.push({ key: 'customKey', label: '⌨️ Custom Jump Key', type: 'keybind', def: '' });
             add('jumpImpulse', '🦘 Jump Power', 10, 250, 5, d.jumpImpulse || 44);
             add('cooldown', '⏱️ Cooldown (s)', 0.2, 4.0, 0.1, d.cooldown || 1.2);
         }
@@ -1323,7 +1370,10 @@
         if (d.gyroPower) add('gyroPower', '🧭 Gyro Power', 0, 10, 0.2, d.gyroPower);
         if (d.downforce) add('downforce', '🏎️ Downforce', 0, 15, 0.5, d.downforce);
         if (d.ramDamage) add('ramDamage', '🔱 Ram Damage', 10, 400, 10, d.ramDamage);
-        if (d.beamForce) add('beamForce', '👽 Beam Force', 10, 300, 10, d.beamForce);
+        if (d.beamForce) {
+            fields.push({ key: 'customKey', label: '⌨️ Custom Beam Key', type: 'keybind', def: '' });
+            add('beamForce', '👽 Beam Force', 10, 300, 10, d.beamForce);
+        }
 
         // Universal stats on every block
         add('hp', '🛡️ Durability (HP)', 10, 1500, 10, d.hp || 90);

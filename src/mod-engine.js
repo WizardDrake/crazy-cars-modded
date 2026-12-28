@@ -13,6 +13,31 @@
     'use strict';
 
     const ATTACH_SCALE = 0.56;
+    const KEYBINDS_STORAGE_KEY = 'cc_orig_mod_keybinds_v1';
+    const DEFAULT_KEYBINDS = [
+        { boost: 'ShiftLeft', fire: 'KeyF', jump: 'Space', pitchUp: 'KeyE', pitchDown: 'KeyQ', special: 'KeyG' },
+        { boost: 'ShiftRight', fire: 'KeyM', jump: 'Comma', pitchUp: 'KeyI', pitchDown: 'KeyK', special: 'KeyL' }
+    ];
+
+    function formatKeyCode(code) {
+        if (!code) return 'Default';
+        const map = {
+            ShiftLeft: 'L-Shift', ShiftRight: 'R-Shift',
+            ControlLeft: 'L-Ctrl', ControlRight: 'R-Ctrl',
+            AltLeft: 'L-Alt', AltRight: 'R-Alt',
+            MetaLeft: 'L-Cmd', MetaRight: 'R-Cmd',
+            Space: 'Space', Enter: 'Enter', Tab: 'Tab', Backspace: 'Bksp', CapsLock: 'Caps',
+            ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→',
+            Slash: '/', Period: '.', Comma: ',', Semicolon: ';', Quote: "'",
+            BracketLeft: '[', BracketRight: ']', Backslash: '\\', Backquote: '`',
+            Minus: '-', Equal: '='
+        };
+        if (map[code]) return map[code];
+        if (code.startsWith('Key')) return code.slice(3);
+        if (code.startsWith('Digit')) return code.slice(5);
+        if (code.startsWith('Numpad')) return 'Num' + code.slice(6);
+        return code;
+    }
 
     class CCModEngine {
         constructor() {
@@ -26,6 +51,9 @@
             this.naturalDestruction = true;
             this.pvpMode = false;
             this.pvpScores = [0, 0];
+
+            // Mappable Player 1 & Player 2 Engine / Mod Keybinds (persisted in localStorage)
+            this.keybinds = this._loadKeybinds();
 
             // Sandbox Hacks!
             this.hacks = {
@@ -516,6 +544,8 @@
                     maxHp: effDef.hp || 90,
                     vis,
                     fireTimer: Math.random() * 0.1,
+                    toggledOn: false,
+                    _prevKeyDown: false,
                     broken: false
                 });
             }
@@ -843,26 +873,29 @@
                 st.veh.speedLimits.y = 2600;
             }
 
-            // Read player inputs (non-conflicting with original Crazy Cars!)
+            // Read player inputs using mappable P1/P2 keybinds (non-conflicting with original Crazy Cars!)
             const k = this.keys;
             const is2P = this.orderedVehicles.length >= 2;
+            const kb = this.keybinds[st.playerIndex] || DEFAULT_KEYBINDS[st.playerIndex] || DEFAULT_KEYBINDS[0];
+            const defKb = DEFAULT_KEYBINDS[st.playerIndex] || DEFAULT_KEYBINDS[0];
             let throttle = 0, steer = 0, boost = false, fire = false, pitch = 0, jump = false, special = false;
             if (st.playerIndex === 0) {
                 throttle = (k['KeyW'] || (!is2P && k['ArrowUp']) ? 1 : 0) - (k['KeyS'] || (!is2P && k['ArrowDown']) ? 1 : 0);
                 steer = (k['KeyD'] || (!is2P && k['ArrowRight']) ? 1 : 0) - (k['KeyA'] || (!is2P && k['ArrowLeft']) ? 1 : 0);
-                boost = !!(k['ShiftLeft'] || (!is2P && k['ShiftRight']));
-                fire = !!(k['KeyF'] || (!is2P && k['KeyM']));
-                pitch = (k['KeyE'] ? 1 : 0) - (k['KeyQ'] ? 1 : 0);
-                jump = !!k['Space'];
-                special = !!k['KeyG'];
+                boost = !!(k[kb.boost] || (!is2P && kb.boost === defKb.boost && k['ShiftRight']));
+                fire = !!(k[kb.fire] || (!is2P && kb.fire === defKb.fire && k['KeyM']));
+                pitch = (k[kb.pitchUp] ? 1 : 0) - (k[kb.pitchDown] ? 1 : 0);
+                jump = !!k[kb.jump];
+                special = !!k[kb.special];
             } else {
                 throttle = (k['ArrowUp'] ? 1 : 0) - (k['ArrowDown'] ? 1 : 0);
                 steer = (k['ArrowRight'] ? 1 : 0) - (k['ArrowLeft'] ? 1 : 0);
-                boost = !!(k['ShiftRight'] || k['Slash']);
-                fire = !!(k['KeyM'] || k['Period'] || k['ControlRight']);
-                pitch = (k['KeyI'] || k['BracketRight'] ? 1 : 0) - (k['KeyK'] || k['BracketLeft'] ? 1 : 0);
-                jump = !!k['Comma'];
-                special = !!k['KeyL'];
+                boost = !!(k[kb.boost] || (kb.boost === defKb.boost && k['Slash']));
+                fire = !!(k[kb.fire] || (kb.fire === defKb.fire && (k['Period'] || k['ControlRight'])));
+                pitch = ((k[kb.pitchUp] || (kb.pitchUp === defKb.pitchUp && k['BracketRight'])) ? 1 : 0)
+                      - ((k[kb.pitchDown] || (kb.pitchDown === defKb.pitchDown && k['BracketLeft'])) ? 1 : 0);
+                jump = !!k[kb.jump];
+                special = !!k[kb.special];
             }
             st.steerSmoothed = pc.math.lerp(st.steerSmoothed, steer, Math.min(1, dt * 14));
 
@@ -1009,14 +1042,24 @@
                 if (b.broken || !b.vis) continue;
                 const d = b.def;
                 const bWorldRot = b.vis.getRotation();
+                let partFiring = false;
+                let partRotorOn = true;
 
-                // Thrusters (supports 'boost', 'throttle', 'always', and 'water' activation modes!)
+                // Thrusters (supports per-part customKey + Hold/Toggle, plus 'boost', 'throttle', 'always', 'water'!)
                 if (d.thruster) {
                     let on = false, mult = 1;
-                    if (d.thrustMode === 'always') on = true;
-                    else if (d.thrustMode === 'boost') on = boost;
-                    else if (d.thrustMode === 'throttle') { on = Math.abs(throttle) > 0.05; mult = throttle; }
-                    else if (d.thrustMode === 'water') { on = (st.inWater || pos.y < waterY + 2.2) && Math.abs(throttle) > 0.05; mult = throttle; }
+                    if (d.customKey) {
+                        const raw = !!k[d.customKey];
+                        on = this._evalToggle(b, raw, !!d.keyToggle);
+                    } else if (d.thrustMode === 'always') {
+                        on = true;
+                    } else if (d.thrustMode === 'boost') {
+                        on = this._evalToggle(b, boost, !!d.keyToggle);
+                    } else if (d.thrustMode === 'throttle') {
+                        on = Math.abs(throttle) > 0.05; mult = throttle;
+                    } else if (d.thrustMode === 'water') {
+                        on = (st.inWater || pos.y < waterY + 2.2) && Math.abs(throttle) > 0.05; mult = throttle;
+                    }
 
                     if (b.vis._animParts && b.vis._animParts.flames.length) {
                         for (const f of b.vis._animParts.flames) {
@@ -1039,49 +1082,68 @@
                     }
                 }
 
-                // Helicopter Rotors
+                // Helicopter Rotors (optional customKey + Hold/Toggle!)
                 if (d.rotor) {
-                    const wUp = bWorldRot.transformVector(new pc.Vec3(0, 1, 0)).normalize();
-                    const rTh = boost ? 1.45 : (pitch > 0 ? 1.25 : (pitch < 0 ? 0.35 : 0.78));
-                    vel.add(wUp.mulScalar(((d.rotorLift || 60) * rTh * 0.68) / Math.pow(st.stats.mass, 0.52) * dt));
-                    if (Math.abs(throttle) > 0.05 && !isGrounded) vel.add(forward.clone().mulScalar(throttle * 26 * dt));
+                    let rTh = 0;
+                    if (d.customKey) {
+                        partRotorOn = this._evalToggle(b, !!k[d.customKey], !!d.keyToggle);
+                        rTh = partRotorOn ? 1.45 : 0;
+                    } else {
+                        rTh = boost ? 1.45 : (pitch > 0 ? 1.25 : (pitch < 0 ? 0.35 : 0.78));
+                    }
+                    if (rTh > 0) {
+                        const wUp = bWorldRot.transformVector(new pc.Vec3(0, 1, 0)).normalize();
+                        vel.add(wUp.mulScalar(((d.rotorLift || 60) * rTh * 0.68) / Math.pow(st.stats.mass, 0.52) * dt));
+                        if (Math.abs(throttle) > 0.05 && !isGrounded) vel.add(forward.clone().mulScalar(throttle * 26 * dt));
+                    }
                 }
 
-                // VTOL Hover Jets
+                // VTOL Hover Jets (optional customKey + Toggle/Hold!)
                 if (d.hoverJet) {
-                    const bp = b.vis.getPosition();
-                    let gY = -999;
-                    if (rbSys) {
-                        const hits = rbSys.raycastAll(bp, bp.clone().add(new pc.Vec3(0, -(d.hoverHeight + 2.5), 0)));
-                        for (const h of hits) if (h && h.entity && h.entity !== st.entity && h.point.y > gY) gY = h.point.y;
+                    const hoverOn = d.customKey
+                        ? this._evalToggle(b, !!k[d.customKey], d.keyToggle !== undefined ? !!d.keyToggle : true)
+                        : true;
+                    if (hoverOn) {
+                        const bp = b.vis.getPosition();
+                        let gY = -999;
+                        if (rbSys) {
+                            const hits = rbSys.raycastAll(bp, bp.clone().add(new pc.Vec3(0, -(d.hoverHeight + 2.5), 0)));
+                            for (const h of hits) if (h && h.entity && h.entity !== st.entity && h.point.y > gY) gY = h.point.y;
+                        }
+                        const sY = Math.max(gY, waterY);
+                        const clear = bp.y - sY;
+                        if (clear < d.hoverHeight) {
+                            const push = (1 - clear / d.hoverHeight) * (d.hoverPower || 58) * 1.1;
+                            vel.y += (push / Math.pow(st.stats.mass, 0.52)) * dt;
+                            vel.y *= Math.max(0.84, 1 - 2.4 * dt);
+                        }
                     }
-                    const sY = Math.max(gY, waterY);
-                    const clear = bp.y - sY;
-                    if (clear < d.hoverHeight) {
-                        const push = (1 - clear / d.hoverHeight) * (d.hoverPower || 58) * 1.1;
-                        vel.y += (push / Math.pow(st.stats.mass, 0.52)) * dt;
-                        vel.y *= Math.max(0.84, 1 - 2.4 * dt);
+                }
+
+                // Spring Jump Pistons (optional customKey!)
+                if (d.jumper) {
+                    const jumpTrig = d.customKey ? !!k[d.customKey] : jump;
+                    if (jumpTrig && st.jumpCooldown <= 0) {
+                        const wDir = bWorldRot.transformVector(new pc.Vec3(d.thrustDir[0], d.thrustDir[1], d.thrustDir[2])).normalize();
+                        vel.add(wDir.mulScalar((d.jumpImpulse || 40) / Math.pow(st.stats.mass, 0.38)));
+                        st.jumpCooldown = this.hacks.rapidFire ? 0.12 : (d.cooldown || 1.1);
+                        CC_AUDIO.playJump();
+                        this.spawnEffect(b.vis.getPosition(), '#fbc531', 0.35, 2.0, 0.24);
                     }
                 }
 
-                // Spring Jump Pistons
-                if (d.jumper && jump && st.jumpCooldown <= 0) {
-                    const wDir = bWorldRot.transformVector(new pc.Vec3(d.thrustDir[0], d.thrustDir[1], d.thrustDir[2])).normalize();
-                    vel.add(wDir.mulScalar((d.jumpImpulse || 40) / Math.pow(st.stats.mass, 0.38)));
-                    st.jumpCooldown = this.hacks.rapidFire ? 0.12 : (d.cooldown || 1.1);
-                    CC_AUDIO.playJump();
-                    this.spawnEffect(b.vis.getPosition(), '#fbc531', 0.35, 2.0, 0.24);
+                // Alien Tractor Beam (optional customKey!)
+                if (d.tractorBeam) {
+                    const beamTrig = d.customKey ? !!k[d.customKey] : special;
+                    if (beamTrig) this._pulseTractorBeam(st, b.vis.getPosition(), d.beamForce || 60, dt);
                 }
 
-                // Alien Tractor Beam
-                if (d.tractorBeam && special) {
-                    this._pulseTractorBeam(st, b.vis.getPosition(), d.beamForce || 60, dt);
-                }
-
-                // ALL WEAPONS WITH REAL RECOIL FOR PROPULSION!
+                // ALL WEAPONS WITH REAL RECOIL FOR PROPULSION (optional customKey + Hold/Toggle!)
                 if (d.weapon) {
                     if (b.fireTimer > 0) b.fireTimer -= dt;
-                    if (fire && b.fireTimer <= 0) {
+                    const rawFire = d.customKey ? !!k[d.customKey] : fire;
+                    partFiring = this._evalToggle(b, rawFire, !!d.keyToggle);
+                    if (partFiring && b.fireTimer <= 0) {
                         const rateMult = this.hacks.rapidFire ? 4.0 : 1.0;
                         b.fireTimer = 1.0 / ((d.fireRate || 2.0) * rateMult);
                         const wFire = bWorldRot.transformVector(new pc.Vec3(d.fireDir[0], d.fireDir[1], d.fireDir[2])).normalize();
@@ -1101,7 +1163,8 @@
                     for (const wh of b.vis._animParts.wheels) wh.rotateLocal(-forwardSpeed * 55 * dt, 0, 0);
                     for (const sp of b.vis._animParts.spinners) {
                         let spd = sp.speed;
-                        if (sp.weaponSpin) spd = fire ? 1100 : 0;
+                        if (sp.weaponSpin) spd = partFiring ? 1100 : 0;
+                        else if (d.rotor && !partRotorOn) spd = 0;
                         if (spd !== 0) {
                             if (sp.axis === 'x') sp.entity.rotateLocal(spd * dt, 0, 0);
                             else if (sp.axis === 'y') sp.entity.rotateLocal(0, spd * dt, 0);
@@ -1114,6 +1177,53 @@
             if (vel.length() > 750) vel.normalize().mulScalar(750);
             rb.linearVelocity = vel;
             rb.angularVelocity = angVel;
+        }
+
+        _evalToggle(blk, rawDown, isToggle) {
+            if (!isToggle) {
+                blk._prevKeyDown = rawDown;
+                return rawDown;
+            }
+            if (rawDown && !blk._prevKeyDown) {
+                blk.toggledOn = !blk.toggledOn;
+                CC_AUDIO.playClick(blk.toggledOn ? 780 : 440);
+            }
+            blk._prevKeyDown = rawDown;
+            return !!blk.toggledOn;
+        }
+
+        _loadKeybinds() {
+            const base = JSON.parse(JSON.stringify(DEFAULT_KEYBINDS));
+            try {
+                const raw = JSON.parse(localStorage.getItem(KEYBINDS_STORAGE_KEY) || 'null');
+                if (Array.isArray(raw)) {
+                    for (let i = 0; i < 2; i++) {
+                        if (raw[i] && typeof raw[i] === 'object') Object.assign(base[i], raw[i]);
+                    }
+                }
+            } catch (e) {}
+            return base;
+        }
+
+        _saveKeybinds() {
+            try { localStorage.setItem(KEYBINDS_STORAGE_KEY, JSON.stringify(this.keybinds)); } catch (e) {}
+        }
+
+        setKeybind(playerIdx, action, code) {
+            if (!this.keybinds[playerIdx] || !code) return;
+            this.keybinds[playerIdx][action] = code;
+            this._saveKeybinds();
+            if (window.CC_MOD_UI && CC_MOD_UI.syncKeyHints) CC_MOD_UI.syncKeyHints();
+        }
+
+        resetKeybinds() {
+            this.keybinds = JSON.parse(JSON.stringify(DEFAULT_KEYBINDS));
+            this._saveKeybinds();
+            if (window.CC_MOD_UI && CC_MOD_UI.syncKeyHints) CC_MOD_UI.syncKeyHints();
+        }
+
+        formatKeyCode(code) {
+            return formatKeyCode(code);
         }
 
         _uprightAssist(curRot, targetUp, angVel, strength, dt) {
@@ -1368,7 +1478,9 @@
         // ==================== INPUT & MAIN LOOP ====================
         _bindKeys() {
             window.addEventListener('keydown', e => {
+                if (window.CC_KEY_CAPTURE_ACTIVE) return;
                 if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
+                if (e.code === 'Tab' && !this.builderOpen) e.preventDefault();
                 this.keys[e.code] = true;
                 if (e.repeat) return;
 
@@ -1386,7 +1498,10 @@
                     return;
                 }
                 if (e.code === 'KeyC' && !this.builderOpen) {
-                    this.resetDrivingCamera();
+                    const p1b = this.keybinds[0] || {};
+                    const isMappedC = Object.values(p1b).includes('KeyC')
+                        || this.orderedVehicles.some(st => st.blocks.some(b => b.def && b.def.customKey === 'KeyC'));
+                    if (!isMappedC) this.resetDrivingCamera();
                     return;
                 }
             }, true);
