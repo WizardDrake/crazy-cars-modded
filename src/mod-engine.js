@@ -269,10 +269,10 @@
             DT.prototype.onTriggerEnter = function (otherEntity) {
                 // God Mode saves you from water & ALL death triggers!
                 if (self.hacks.godMode) return;
-                // Also let buoyant boats sail in Fun Park & City water without exploding!
+                // Also let buoyant boats & ultra-low-density foam craft sail in Fun Park & City water without exploding!
                 if (otherEntity && self.vehicleMap.has(otherEntity)) {
                     const st = self.vehicleMap.get(otherEntity);
-                    if (st && st.stats && st.stats.totalBuoyancy >= 40) {
+                    if (st && st.stats && (st.stats.effectiveBuoyancy >= 40 || st.stats.totalBuoyancy >= 40)) {
                         const wy = self._getWaterY();
                         if (otherEntity.getPosition().y > wy - 6.0) return;
                     }
@@ -553,6 +553,9 @@
                 veh: vehScript,
                 attachRoot,
                 lastBodyRef: vehScript._body,
+                baseRbMass: (ent.rigidbody && ent.rigidbody.mass) || 200,
+                appliedRbMass: (ent.rigidbody && ent.rigidbody.mass) || 200,
+                baseWheelParams: null,
                 blocks: [],       // active attached/custom parts
                 stockParts: [],   // original stock car detachable cosmetic parts (spoilers, bumpers, etc.)
                 stats: {},
@@ -691,19 +694,27 @@
         _recalcStats(st) {
             const cfg = this.playerConfigs[st.playerIndex];
             const isAttach = cfg.mode === 'attach';
-            let mass = isAttach ? 12 : 0;
+            const stockMass = isAttach ? 12 : 0;
+            let mass = stockMass;
+            let blocksMass = 0;
+            let sx = 0, sy = isAttach ? 0.4 * stockMass : 0, sz = 0;
             let wheels = isAttach ? 4 : 0, extraWheelPower = 0, extraWheelGrip = 0;
             let sleds = 0, sledDrive = 0, sledGlide = 0;
             let wingLift = 0, tailStab = 0, controlAuth = 0;
             let gyro = 0, downforce = 0, gripBonus = 0;
-            let antiGrav = 0, balloonLift = 0, sailPower = 0, totalBuoyancy = 0;
+            let antiGrav = 0, balloonLift = 0, sailPower = 0, totalBuoyancy = 0, effectiveBuoyancy = 0;
             let ramPower = 0, activeParts = 0, activeStock = 0;
 
             for (const b of st.blocks) {
                 if (b.broken) continue;
                 activeParts++;
                 const d = b.def;
-                mass += d.mass || 1;
+                const bm = Math.max(0.05, d.mass || 1);
+                mass += bm;
+                blocksMass += bm;
+                sx += b.lx * bm;
+                sy += b.ly * bm;
+                sz += b.lz * bm;
                 if (d.wheel) { wheels++; extraWheelPower += (d.wheelPower || 40); extraWheelGrip += (d.wheelGrip || 1.0); }
                 if (d.sled) { sleds++; sledDrive += d.sledDrive || 22; sledGlide += d.sledGlide || 1.2; }
                 if (d.wing) { wingLift += d.wingLift || 2.0; controlAuth += d.controlAuthority || 0.6; }
@@ -715,22 +726,92 @@
                 if (d.balloonLift) balloonLift += d.balloonLift;
                 if (d.sailPower) sailPower += d.sailPower;
                 if (d.buoyancy) totalBuoyancy += d.buoyancy;
+                const natFloat = bm < 1.0 ? (1.0 - bm) * 34 : (bm > 1.5 ? -(bm - 1.5) * 14 : 0);
+                effectiveBuoyancy += (d.buoyancy || 0) + natFloat;
                 if (d.ramDamage) ramPower += d.ramDamage;
             }
             for (const sp of st.stockParts) {
                 if (!sp.broken) activeStock++;
             }
 
+            const totalMass = Math.max(1.0, mass);
+            const refMass = isAttach ? 18 : 12;
+            const massRatio = pc.math.clamp(totalMass / refMass, 0.22, 10.0);
+            const avgDensity = activeParts > 0 ? blocksMass / activeParts : 1.0;
+            const comX = sx / totalMass;
+            const comY = sy / totalMass;
+            const comZ = sz / totalMass;
+            // Normalized mass divisor: matches default feel at mass=18, makes low-density super snappy & high-density genuinely heavy!
+            const massDiv = Math.max(1.15, 4.49 * Math.pow(totalMass / 18, 0.75));
+
             st.stats = {
-                mass: Math.max(4, mass),
+                mass: totalMass,
+                blocksMass,
+                massRatio,
+                massDiv,
+                avgDensity,
+                comX, comY, comZ,
                 wheels, extraWheelPower, extraWheelGrip,
                 sleds, sledDrive, sledGlide: sleds > 0 ? sledGlide / sleds : 0,
                 wingLift, tailStab, controlAuth, gyro, downforce, gripBonus,
                 antiGrav: Math.min(1.35, antiGrav),
-                balloonLift, sailPower, totalBuoyancy, ramPower,
+                balloonLift, sailPower, totalBuoyancy, effectiveBuoyancy, ramPower,
                 activeParts, activeStock,
                 totalIntact: activeParts + (isAttach ? activeStock : 0)
             };
+
+            this._syncPhysicsMass(st);
+        }
+
+        _syncPhysicsMass(st, force = false) {
+            try {
+                const rb = st.entity && st.entity.rigidbody;
+                const body = rb && rb.body;
+                if (!rb || !body || typeof Ammo === 'undefined') return;
+                const ratio = pc.math.clamp(st.stats.massRatio || 1, 0.22, 10.0);
+                const targetMass = Math.max(40, (st.baseRbMass || 200) * ratio);
+                if (!force && Math.abs((st.appliedRbMass || 0) - targetMass) < 1 && st.baseWheelParams) return;
+                st.appliedRbMass = targetMass;
+
+                // Update Ammo.js body mass & inertia IN-PLACE (keeps btRaycastVehicle attached cleanly!)
+                const inertia = new Ammo.btVector3(0, 0, 0);
+                body.getCollisionShape().calculateLocalInertia(targetMass, inertia);
+                body.setMassProps(targetMass, inertia);
+                body.updateInertiaTensor();
+                Ammo.destroy(inertia);
+                rb._mass = targetMass;
+
+                // Scale wheel suspension proportionally so dense heavy builds squat visibly without bottoming out,
+                // and ultra-light builds stay nimble without spring-exploding!
+                const av = st.veh && st.veh.ammoVehicle;
+                if (av && av.getNumWheels) {
+                    const nw = av.getNumWheels();
+                    if (!st.baseWheelParams && nw > 0) {
+                        st.baseWheelParams = [];
+                        for (let i = 0; i < nw; i++) {
+                            const wi = av.getWheelInfo(i);
+                            st.baseWheelParams.push({
+                                stiff: wi.get_m_suspensionStiffness(),
+                                comp: wi.get_m_wheelsDampingCompression(),
+                                relax: wi.get_m_wheelsDampingRelaxation(),
+                                maxF: wi.get_m_maxSuspensionForce ? wi.get_m_maxSuspensionForce() : 6000
+                            });
+                        }
+                    }
+                    if (st.baseWheelParams) {
+                        const stiffScale = Math.pow(ratio, 0.78);
+                        const dampScale = Math.pow(ratio, 0.62);
+                        for (let i = 0; i < Math.min(nw, st.baseWheelParams.length); i++) {
+                            const wi = av.getWheelInfo(i);
+                            const bp = st.baseWheelParams[i];
+                            wi.set_m_suspensionStiffness(bp.stiff * stiffScale);
+                            wi.set_m_wheelsDampingCompression(bp.comp * dampScale);
+                            wi.set_m_wheelsDampingRelaxation(bp.relax * dampScale);
+                            if (wi.set_m_maxSuspensionForce) wi.set_m_maxSuspensionForce(bp.maxF * Math.max(1, ratio * 1.15));
+                        }
+                    }
+                }
+            } catch (e) {}
         }
 
         // ==================== NATURAL DESTRUCTION & PVP DAMAGE ====================
@@ -744,10 +825,23 @@
             const otherVel = other.rigidbody ? other.rigidbody.linearVelocity : pc.Vec3.ZERO;
             const relSpeed = myVel.clone().sub(otherVel).length();
             const pt = (result.contacts && result.contacts[0]) ? result.contacts[0].point : st.entity.getPosition();
+            const myMassFactor = Math.pow(st.stats.massRatio || 1, 0.75);
 
-            // PvP Ramming Damage!
+            // High-density kinetic smash on dynamic map props (bowling pins, cones, soccer ball, crates!)
+            if (!otherSt && other.rigidbody && other.rigidbody.type === 'dynamic' && relSpeed > 6 && myMassFactor > 1.15) {
+                const pushDir = other.getPosition().clone().sub(st.entity.getPosition());
+                if (pushDir.lengthSq() > 0.001) {
+                    pushDir.normalize();
+                    pushDir.y += 0.25;
+                    const ov = other.rigidbody.linearVelocity.clone();
+                    ov.add(pushDir.mulScalar(Math.min(65, relSpeed * 0.45 * (myMassFactor - 1))));
+                    other.rigidbody.linearVelocity = ov;
+                }
+            }
+
+            // PvP Ramming Damage & Momentum Knockback (denser/heavier builds crush lighter ones!)
             if (otherSt && this.pvpMode && relSpeed > 12) {
-                const dmg = relSpeed * 1.6 + (st.stats.ramPower || 0);
+                const dmg = (relSpeed * 1.6 + (st.stats.ramPower || 0)) * myMassFactor;
                 this._applyDamage(otherSt, pt, dmg, st, true);
             }
 
@@ -766,7 +860,7 @@
             if (!st || !st.entity || st.entity._destroyed || !st.veh || st.veh.isAlive === false || damage < 8) return;
             let brokeAny = false;
 
-            // 1. Damage closest attached/custom blocks!
+            // 1. Damage closest attached/custom blocks (denser blocks resist impact damage better, ultra-light blocks are more brittle!)
             const liveBlocks = st.blocks.filter(b => !b.broken && (!b.def.isCore || isPvp));
             if (liveBlocks.length) {
                 liveBlocks.sort((a, b) => a.vis.getPosition().distance(worldPt) - b.vis.getPosition().distance(worldPt));
@@ -775,7 +869,8 @@
                     const blk = liveBlocks[i];
                     const dist = blk.vis.getPosition().distance(worldPt);
                     if (dist > 4.5 && i > 0) break;
-                    const resist = (!isPvp && blk.def.ramDamage) ? 0.25 : 1.0;
+                    const densityResist = 1 / Math.pow(pc.math.clamp(blk.def.mass || 1, 0.25, 25), 0.28);
+                    const resist = ((!isPvp && blk.def.ramDamage) ? 0.25 : 1.0) * densityResist;
                     blk.hp -= (damage / (1 + dist * 0.4)) * resist;
                     if (blk.hp <= 0) {
                         this._breakAttachedBlock(st, blk, worldPt, attackerSt);
@@ -831,8 +926,8 @@
             const vel = st.entity.rigidbody ? st.entity.rigidbody.linearVelocity.clone() : new pc.Vec3();
             blk.vis.enabled = false;
 
-            // Spawn flying physical debris piece!
-            this._spawnBlockDebris(blk.id, blk.color, wp, wr, vel, blastOrigin);
+            // Spawn flying physical debris piece with real density/mass!
+            this._spawnBlockDebris(blk.id, blk.color, wp, wr, vel, blastOrigin, blk.def.mass);
             this.spawnEffect(wp, '#ff9f43', 0.35, 1.6, 0.24);
             CC_AUDIO.playBreakPart();
 
@@ -842,7 +937,7 @@
             }
         }
 
-        _spawnBlockDebris(partId, color, pos, rot, initVel, blastOrigin) {
+        _spawnBlockDebris(partId, color, pos, rot, initVel, blastOrigin, partMass = 1.0) {
             while (this.debris.length > 42) {
                 const old = this.debris.shift();
                 if (old.entity && !old.entity._destroyed) old.entity.destroy();
@@ -854,9 +949,11 @@
             vis.setLocalScale(ATTACH_SCALE, ATTACH_SCALE, ATTACH_SCALE);
             e.addChild(vis);
             e.addComponent('collision', { type: 'box', halfExtents: new pc.Vec3(0.28, 0.28, 0.28) });
-            e.addComponent('rigidbody', { type: 'dynamic', mass: 2, friction: 0.45, restitution: 0.55 });
+            const debMass = pc.math.clamp((partMass || 1) * 2.0, 0.25, 60);
+            e.addComponent('rigidbody', { type: 'dynamic', mass: debMass, friction: 0.45, restitution: debMass > 8 ? 0.25 : 0.55 });
             this.app.root.addChild(e);
-            const kick = blastOrigin ? pos.clone().sub(blastOrigin).normalize().mulScalar(12) : new pc.Vec3(0, 6, 0);
+            const kickScale = 12 / Math.pow(Math.max(0.3, partMass || 1), 0.4);
+            const kick = blastOrigin ? pos.clone().sub(blastOrigin).normalize().mulScalar(kickScale) : new pc.Vec3(0, 6, 0);
             const v = initVel.clone().add(kick);
             v.x += (Math.random() - 0.5) * 10; v.y += 4 + Math.random() * 7; v.z += (Math.random() - 0.5) * 10;
             e.rigidbody.linearVelocity = v;
@@ -957,7 +1054,8 @@
                 if (pushDir.lengthSq() < 0.01) pushDir.set(0, 1, 0); else pushDir.normalize();
                 pushDir.y += 0.35;
                 const v = st.entity.rigidbody.linearVelocity.clone();
-                v.add(pushDir.mulScalar(Math.max(5, (1 - dist / (effR + 6)) * (damage * 0.25 + 10))));
+                const kbResist = Math.pow(st.stats.massRatio || 1, 0.7);
+                v.add(pushDir.mulScalar(Math.max(2, (1 - dist / (effR + 6)) * (damage * 0.25 + 10) / kbResist)));
                 st.entity.rigidbody.linearVelocity = v;
 
                 if (this.pvpMode && dist <= effR) {
@@ -999,10 +1097,13 @@
                 if (wh && wh.enabled) wh.enabled = false;
             }
 
-            // Ensure speedLimits remain uncapped!
+            // Ensure speedLimits remain uncapped & suspension mass sync applies once ammoVehicle is ready!
             if (st.veh.speedLimits && st.veh.speedLimits.y < 2000) {
                 st.veh.speedLimits.x = -350;
                 st.veh.speedLimits.y = 2600;
+            }
+            if (st.veh.ammoVehicle && !st.baseWheelParams) {
+                this._syncPhysicsMass(st, true);
             }
 
             // Read player inputs using mappable P1/P2 keybinds (ALL keys remappable!)
@@ -1039,7 +1140,7 @@
             const waterY = this._getWaterY();
             const surface = false;
 
-            // 1. WATER BUOYANCY, HYDROFOILS & GOD-MODE WATER DRIVING!
+            // 1. WATER BUOYANCY vs DENSITY SINKING, HYDROFOILS & GOD-MODE WATER DRIVING!
             let submerged = 0, buoyTotal = 0, hydroTotal = 0, wDragFactor = 1.0;
             for (const b of st.blocks) {
                 if (b.broken || !b.vis) continue;
@@ -1047,7 +1148,10 @@
                 if (bp.y < waterY + 0.5) {
                     submerged++;
                     const depth = pc.math.clamp(waterY + 0.5 - bp.y, 0, 3.0);
-                    buoyTotal += (b.def.buoyancy || 8) * depth;
+                    const bm = Math.max(0.05, b.def.mass || 1);
+                    // Low-density blocks (<1.0) naturally float like foam; high-density blocks (>1.5) sink like lead!
+                    const natBuoy = bm < 1.0 ? (1.0 - bm) * 34 : (bm > 1.5 ? -(bm - 1.5) * 14 : 6);
+                    buoyTotal += ((b.def.buoyancy || 0) + natBuoy) * depth;
                     if (b.def.hydrofoilLift) hydroTotal += b.def.hydrofoilLift * Math.max(0, forwardSpeed);
                     if (b.def.waterDragReduction) wDragFactor *= (1 - b.def.waterDragReduction * 0.45);
                 }
@@ -1068,10 +1172,16 @@
                 vel.y = Math.max(vel.y, 12);
             }
             st.inWater = submerged > 0 || (pos.y < waterY + 0.35 && buoyTotal > 0);
-            if (st.inWater && buoyTotal > 0) {
-                const upAcc = (buoyTotal * 0.45 + hydroTotal * 0.6) / st.stats.mass;
-                vel.y += Math.min(52, upAcc) * dt;
-                vel.y *= Math.max(0.76, 1 - 3.6 * dt);
+            if (st.inWater) {
+                if (buoyTotal > 0 || hydroTotal > 0) {
+                    const upAcc = (buoyTotal * 0.45 + hydroTotal * 0.6) / st.stats.mass;
+                    vel.y += Math.min(52, upAcc) * dt;
+                    vel.y *= Math.max(0.76, 1 - 3.6 * dt);
+                } else if (buoyTotal < 0 && !this.hacks.godMode) {
+                    // Dense ballast literally sinks fast!
+                    const sinkAcc = Math.min(28, (-buoyTotal * 0.25) / Math.max(1, st.stats.mass * 0.35));
+                    vel.y -= sinkAcc * dt;
+                }
                 const wd = pc.math.clamp(0.7 * wDragFactor, 0.1, 1.2);
                 vel.x *= Math.max(0.82, 1 - wd * dt);
                 vel.z *= Math.max(0.82, 1 - wd * dt);
@@ -1079,7 +1189,48 @@
                 if (this.hacks.godMode && Math.abs(throttle) > 0.05) {
                     vel.add(forward.clone().mulScalar(throttle * 34 * (this.hacks.speedMult || 1) * dt));
                 }
-                this._uprightAssist(rot, pc.Vec3.UP, angVel, 5.5, dt);
+                if (buoyTotal > 0) this._uprightAssist(rot, pc.Vec3.UP, angVel, 5.5, dt);
+            }
+
+            // 1.5 REAL DENSITY & CENTER-OF-MASS WEIGHT PHYSICS!
+            const massRatio = st.stats.massRatio || 1;
+            const massDiv = st.stats.massDiv || 4.49;
+            const gravFactor = this.hacks.gravityMode === 'zerog' ? 0.05 : (this.hacks.gravityMode === 'moon' ? 0.35 : 1.0);
+            const effGrav = Math.max(0, gravFactor * (1 - st.stats.antiGrav));
+            if (effGrav > 0.05) {
+                // Ultra-light feather builds stay floatier in air; ultra-dense heavy builds drop & plant hard!
+                if (!isGrounded && !st.inWater) {
+                    if (massRatio < 0.85) vel.y += (0.85 - massRatio) * 4.5 * effGrav * dt;
+                    else if (massRatio > 1.35) vel.y -= Math.min(18, (massRatio - 1.35) * 2.4) * effGrav * dt;
+                } else if (isGrounded && massRatio > 1.35) {
+                    // Extra heavy traction / downforce planting dense vehicles firmly onto roads & ramps
+                    vel.add(up.clone().mulScalar(-Math.min(22, (massRatio - 1.35) * 3.0) * effGrav * dt));
+                }
+
+                // Real Center-of-Mass Pitch & Roll Torque (put dense blocks on nose to dive / prevent wheelies,
+                // on tail to pop massive wheelies, or on one side to bank/lean!)
+                const comWeight = pc.math.clamp(massRatio, 0.4, 3.0) * effGrav;
+                const airMult = (!isGrounded || st.inWater) ? 1.0 : 0.38;
+                if (Math.abs(st.stats.comZ) > 0.15) {
+                    // Builder -Z is nose (pitches down with -right), +Z is tail (pitches up / wheelie with +right)
+                    angVel.add(right.clone().mulScalar(pc.math.clamp(st.stats.comZ, -4, 4) * 1.15 * comWeight * airMult * dt));
+                }
+                if (Math.abs(st.stats.comX) > 0.15) {
+                    // Builder +X is right side (rolls right with -forward)
+                    angVel.add(forward.clone().mulScalar(-pc.math.clamp(st.stats.comX, -4, 4) * 1.15 * comWeight * airMult * dt));
+                }
+                // Tail-heavy acceleration wheelie boost!
+                if (isGrounded && st.stats.comZ > 0.45 && throttle > 0.2) {
+                    angVel.add(right.clone().mulScalar(Math.min(3.5, st.stats.comZ * 0.9 * comWeight) * dt));
+                }
+                // Low-CoG keel stabilizes roll; super high-CoG feels top-heavy!
+                if (st.stats.comY < 0.65 && massRatio > 1.1) {
+                    this._uprightAssist(rot, pc.Vec3.UP, angVel, Math.min(4.0, (0.65 - st.stats.comY) * 2.5 * massRatio), dt);
+                }
+            }
+            // Low-density builds feel snappier on normal wheel throttle; very dense builds feel heavier!
+            if (isGrounded && Math.abs(throttle) > 0.05 && massRatio < 0.85) {
+                vel.add(forward.clone().mulScalar(throttle * (0.85 - massRatio) * 26 * dt));
             }
 
             // 2. ANTI-GRAVITY CORES & BALLOONS!
@@ -1117,22 +1268,22 @@
 
             // Extra custom Wheel Power bonus when player added/edited wheels!
             if (isGrounded && st.stats.extraWheelPower > 0 && Math.abs(throttle) > 0.05) {
-                vel.add(forward.clone().mulScalar(throttle * (st.stats.extraWheelPower * 0.45) / Math.pow(st.stats.mass, 0.48) * dt));
+                vel.add(forward.clone().mulScalar(throttle * (st.stats.extraWheelPower * 0.45) / massDiv * dt));
             }
 
             // Sleds & Snow/Ice Glide Bonus!
             if (st.stats.sleds > 0 && isGrounded) {
                 const snowMult = surface === 'ice' ? 1.9 : (surface === 'snow' ? 1.5 : 1.0);
                 if (Math.abs(throttle) > 0.05) {
-                    vel.add(forward.clone().mulScalar(throttle * (st.stats.sledDrive * 0.9 * snowMult) / Math.pow(st.stats.mass, 0.45) * dt));
+                    vel.add(forward.clone().mulScalar(throttle * (st.stats.sledDrive * 0.9 * snowMult) / massDiv * dt));
                 }
             }
 
             // 4. AERODYNAMICS: WINGS, PITCH/BANK & SAILS!
             if (st.stats.wingLift > 0) {
                 const fwdSpd = Math.max(0, forwardSpeed);
-                const liftAcc = (st.stats.wingLift * fwdSpd * 0.36) / Math.pow(st.stats.mass, 0.5);
-                vel.add(up.clone().mulScalar(Math.min(44, liftAcc) * dt));
+                const liftAcc = (st.stats.wingLift * fwdSpd * 0.36) / massDiv;
+                vel.add(up.clone().mulScalar(Math.min(48, liftAcc) * dt));
                 if (!isGrounded && fwdSpd > 14) {
                     const aligned = forward.clone().mulScalar(vel.length());
                     vel.lerp(vel, aligned, Math.min(1, (1.1 + st.stats.tailStab * 0.45) * dt));
@@ -1206,9 +1357,9 @@
                     if (on) {
                         st.boostActive = true;
                         const wDir = bWorldRot.transformVector(new pc.Vec3(d.thrustDir[0], d.thrustDir[1], d.thrustDir[2])).normalize();
-                        const acc = ((d.thrustPower || 80) * mult * 1.15 * spdMult) / Math.pow(st.stats.mass, 0.52);
+                        const acc = ((d.thrustPower || 80) * mult * 1.15 * spdMult) / massDiv;
                         vel.add(wDir.mulScalar(acc * dt));
-                        if (d.liftBonus) vel.y += (d.liftBonus * 0.65) / Math.pow(st.stats.mass, 0.5) * dt;
+                        if (d.liftBonus) vel.y += (d.liftBonus * 0.65) / massDiv * dt;
                         if (d.chaoticWobble) {
                             angVel.x += (Math.random() - 0.5) * d.chaoticWobble * 5 * dt;
                             angVel.y += (Math.random() - 0.5) * d.chaoticWobble * 5 * dt;
@@ -1228,7 +1379,7 @@
                     }
                     if (rTh > 0) {
                         const wUp = bWorldRot.transformVector(new pc.Vec3(0, 1, 0)).normalize();
-                        vel.add(wUp.mulScalar(((d.rotorLift || 60) * rTh * 0.68) / Math.pow(st.stats.mass, 0.52) * dt));
+                        vel.add(wUp.mulScalar(((d.rotorLift || 60) * rTh * 0.68) / massDiv * dt));
                         if (Math.abs(throttle) > 0.05 && !isGrounded) vel.add(forward.clone().mulScalar(throttle * 26 * dt));
                     }
                 }
@@ -1249,7 +1400,7 @@
                         const clear = bp.y - sY;
                         if (clear < d.hoverHeight) {
                             const push = (1 - clear / d.hoverHeight) * (d.hoverPower || 58) * 1.1;
-                            vel.y += (push / Math.pow(st.stats.mass, 0.52)) * dt;
+                            vel.y += (push / massDiv) * dt;
                             vel.y *= Math.max(0.84, 1 - 2.4 * dt);
                         }
                     }
@@ -1260,7 +1411,7 @@
                     const jumpTrig = d.customKey ? !!k[d.customKey] : jump;
                     if (jumpTrig && st.jumpCooldown <= 0) {
                         const wDir = bWorldRot.transformVector(new pc.Vec3(d.thrustDir[0], d.thrustDir[1], d.thrustDir[2])).normalize();
-                        vel.add(wDir.mulScalar((d.jumpImpulse || 40) / Math.pow(st.stats.mass, 0.38)));
+                        vel.add(wDir.mulScalar((d.jumpImpulse || 40) / Math.max(1.0, massDiv * 0.68)));
                         st.jumpCooldown = this.hacks.rapidFire ? 0.12 : (d.cooldown || 1.1);
                         CC_AUDIO.playJump();
                         this.spawnEffect(b.vis.getPosition(), '#fbc531', 0.35, 2.0, 0.24);
@@ -1286,8 +1437,8 @@
                         this._spawnProjectile(st, d, muzzle, wFire);
                         CC_AUDIO.playWeapon(d.id);
 
-                        // REAL RECOIL IMPULSE!
-                        const rec = (d.recoil || 30) * 0.44 * Math.min(3, spdMult) / Math.pow(st.stats.mass, 0.46);
+                        // REAL RECOIL IMPULSE (inversely proportional to craft mass/density!)
+                        const rec = (d.recoil || 30) * 0.44 * Math.min(3, spdMult) / Math.max(1.0, massDiv * 0.85);
                         vel.add(wFire.clone().mulScalar(-rec));
                         this.spawnEffect(muzzle, d.projColor || '#ffd32a', 0.25, 0.85, 0.08);
                     }

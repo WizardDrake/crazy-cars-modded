@@ -1387,7 +1387,7 @@
             ]
         });
         add('hp', '🛡️ Durability (HP)', 10, 1500, 10, d.hp || 90);
-        add('mass', '⚖️ Mass (t)', 0.1, 20, 0.1, d.mass || 1.0);
+        add('mass', '⚖️ Density / Mass', 0.1, 50, 0.1, d.mass || 1.0);
         return fields;
     }
 
@@ -1398,17 +1398,21 @@
             const base = PARTS[blk.id];
             if (!base) continue;
             const d = blk.props ? Object.assign({}, base, blk.props) : base;
-            mass += d.mass || 1;
+            const m = d.mass || 1;
+            mass += m;
             hp += d.hp || 80;
             if (d.wheel) wheels++;
             if (d.sled) sleds++;
             if (d.wing) wings += (d.wingLift || 1);
-            if (d.buoyancy) buoyancy += d.buoyancy;
+            // Effective buoyancy includes natural float of low-density blocks & sink of dense blocks
+            const natFloat = m < 1.0 ? (1.0 - m) * 34 : (m > 1.5 ? -(m - 1.5) * 14 : 0);
+            buoyancy += (d.buoyancy || 0) + natFloat;
             if (d.thruster) thrust += (d.thrustPower || 0);
             if (d.rotor) rotors++;
             if (d.antiGrav) antiGrav += d.antiGrav;
             if (d.weapon) { weapons++; recoil += (d.recoil || 0) * Math.min(d.fireRate || 1, 4); }
         }
+        const avgDensity = blocks.length ? +(mass / blocks.length).toFixed(2) : 1.0;
         const badges = [];
         if (wheels >= 2) badges.push('🚗 CAR');
         if (wings >= 3 || rotors >= 1 || antiGrav >= 0.4) badges.push('✈️ FLYER');
@@ -1416,13 +1420,17 @@
         if (sleds >= 2) badges.push('🛷 SLED');
         if (weapons >= 1) badges.push('💥 ARMED');
         if (antiGrav >= 0.4) badges.push('🛸 ALIEN');
+        if (avgDensity >= 4.0) badges.push('🪨 HEAVY');
+        else if (blocks.length >= 2 && avgDensity <= 0.45) badges.push('🪶 FEATHER');
         if (!badges.length) badges.push('🔧 CONTRAPTION');
-        const estSpeed = Math.round(Math.min(2500, 110 + (thrust * 2.6 + recoil * 0.9 + wheels * 22 + sleds * 18) / Math.max(1.5, Math.pow(mass, 0.45))));
+        const massNorm = Math.max(1.2, 4.2 * Math.pow(Math.max(1, mass) / 14, 0.72));
+        const estSpeed = Math.round(Math.min(2500, 110 + (thrust * 2.6 + recoil * 0.9 + wheels * 22 + sleds * 18) / massNorm));
         return {
             count: blocks.length,
             mass: +mass.toFixed(1),
+            avgDensity,
             hp: Math.round(hp),
-            wheels, sleds, wings: +wings.toFixed(1), buoyancy, thrust: Math.round(thrust),
+            wheels, sleds, wings: +wings.toFixed(1), buoyancy: Math.round(buoyancy), thrust: Math.round(thrust),
             weapons, recoil: Math.round(recoil), antiGrav: +antiGrav.toFixed(2),
             badges, estSpeed
         };

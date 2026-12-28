@@ -403,6 +403,7 @@
                     if (key === 'hidden') this._spawnBlockVisual(twin);
                 }
             }
+            if (key === 'mass') this._updateCoM();
             if (this.onBlueprintChanged) this.onBlueprintChanged(this.blocks, this.buildMode);
         }
 
@@ -417,6 +418,7 @@
                     this._spawnBlockVisual(b);
                 }
             }
+            this._updateCoM();
             if (this.onBlueprintChanged) this.onBlueprintChanged(this.blocks, this.buildMode);
             CC_AUDIO.playClick(820);
         }
@@ -427,6 +429,7 @@
             this._pushUndo();
             delete blk.props;
             this._spawnBlockVisual(blk);
+            this._updateCoM();
             if (this.onBlueprintChanged) this.onBlueprintChanged(this.blocks, this.buildMode);
             if (this.onSelectedBlockChanged) this.onSelectedBlockChanged(blk);
             CC_AUDIO.playClick(460);
@@ -449,9 +452,10 @@
 
         _updateCoM() {
             let sx = 0, sy = 0, sz = 0, mSum = this.buildMode === 'attach' ? 12 : 0;
+            if (this.buildMode === 'attach') sy += 0.4 * 12;
             for (const b of this.blocks) {
                 const d = CC_PARTS.PARTS[b.id];
-                const m = (d && d.mass) || 1;
+                const m = (b.props && b.props.mass !== undefined) ? b.props.mass : ((d && d.mass) || 1);
                 sx += b.x * m; sy += b.y * m; sz += b.z * m; mSum += m;
             }
             if (this.comMarker) {

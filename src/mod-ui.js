@@ -175,9 +175,9 @@
                             <div class="b-badges" id="b-badges"></div>
                             <div class="b-stat-grid">
                                 <div class="b-stat"><span>Parts</span><strong id="bs-count">0</strong></div>
+                                <div class="b-stat"><span>Density</span><strong id="bs-density">0t (1x)</strong></div>
                                 <div class="b-stat"><span>Thrust</span><strong id="bs-thrust">0</strong></div>
                                 <div class="b-stat"><span>Recoil</span><strong id="bs-recoil">0</strong></div>
-                                <div class="b-stat"><span>Wing Lift</span><strong id="bs-lift">0</strong></div>
                                 <div class="b-stat"><span>Float</span><strong id="bs-float">0</strong></div>
                                 <div class="b-stat"><span>Est. Top</span><strong id="bs-speed">0 km/h</strong></div>
                             </div>
@@ -647,9 +647,10 @@
         updateBuilderStats(blocks, mode) {
             const st = CC_PARTS.analyzeBlueprint(blocks);
             document.getElementById('bs-count').textContent = `${st.count}/160`;
+            const densEl = document.getElementById('bs-density');
+            if (densEl) densEl.textContent = `${st.mass}t (${st.avgDensity}x)`;
             document.getElementById('bs-thrust').textContent = st.thrust;
             document.getElementById('bs-recoil').textContent = st.recoil;
-            document.getElementById('bs-lift').textContent = st.wings;
             document.getElementById('bs-float').textContent = st.buoyancy;
             document.getElementById('bs-speed').textContent = `${st.estSpeed} km/h`;
             const badges = mode === 'attach' ? ['🚗 STOCK CAR', ...st.badges.filter(b => b !== '🔧 CONTRAPTION')] : st.badges;
@@ -661,7 +662,7 @@
             if (!p) return;
             document.getElementById('b-pi-name').textContent = `${p.icon} ${p.name}`;
             document.getElementById('b-pi-desc').textContent = p.desc || '';
-            const tags = [`Mass: ${p.mass}`, `HP: ${p.hp}`];
+            const tags = [`Density/Mass: ${p.mass}`, `HP: ${p.hp}`];
             if (p.thrustPower) tags.push(`🚀 Thrust: ${p.thrustPower}`);
             if (p.recoil) tags.push(`💨 Recoil: ${p.recoil}`);
             if (p.damage) tags.push(`💥 Dmg: ${p.damage}`);
