@@ -392,6 +392,7 @@
             if (!blk.props) blk.props = {};
             if (value === '' || value === null || value === undefined) delete blk.props[key];
             else blk.props[key] = value;
+            if (key === 'hidden') this._spawnBlockVisual(blk);
             // Mirror property edit to symmetric twin if Mirror Mode is ON!
             if (this.mirrorMode && blk.x !== 0) {
                 const twin = this.blocks.find(b => b.x === -blk.x && b.y === blk.y && b.z === blk.z && b.id === blk.id);
@@ -399,6 +400,7 @@
                     if (!twin.props) twin.props = {};
                     if (value === '' || value === null || value === undefined) delete twin.props[key];
                     else twin.props[key] = value;
+                    if (key === 'hidden') this._spawnBlockVisual(twin);
                 }
             }
             if (this.onBlueprintChanged) this.onBlueprintChanged(this.blocks, this.buildMode);
@@ -410,7 +412,10 @@
             this._pushUndo();
             const srcProps = blk.props ? JSON.parse(JSON.stringify(blk.props)) : {};
             for (const b of this.blocks) {
-                if (b.id === blk.id) b.props = JSON.parse(JSON.stringify(srcProps));
+                if (b.id === blk.id) {
+                    b.props = JSON.parse(JSON.stringify(srcProps));
+                    this._spawnBlockVisual(b);
+                }
             }
             if (this.onBlueprintChanged) this.onBlueprintChanged(this.blocks, this.buildMode);
             CC_AUDIO.playClick(820);
@@ -421,6 +426,7 @@
             if (!blk) return;
             this._pushUndo();
             delete blk.props;
+            this._spawnBlockVisual(blk);
             if (this.onBlueprintChanged) this.onBlueprintChanged(this.blocks, this.buildMode);
             if (this.onSelectedBlockChanged) this.onSelectedBlockChanged(blk);
             CC_AUDIO.playClick(460);
@@ -432,7 +438,8 @@
                 const old = this.blockMeshes.get(k);
                 if (old && !old._destroyed) old.destroy();
             }
-            const vis = CC_PARTS.buildPartVisual(b.id, b.color, false);
+            const isHiddenPreview = !!(b.props && b.props.hidden);
+            const vis = CC_PARTS.buildPartVisual(b.id, b.color, isHiddenPreview);
             vis.setLocalPosition(b.x, b.y, b.z);
             const r = b.rot || [0, 0, 0];
             vis.setLocalEulerAngles(r[0], r[1], r[2]);
@@ -823,22 +830,25 @@
                 if (!this.active) return;
                 if (window.CC_KEY_CAPTURE_ACTIVE) return;
                 if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
+                const bKeys = (window.CC_MOD && CC_MOD.keybinds && CC_MOD.keybinds.builder) || {};
+                const openCode = bKeys.openBuilder || 'KeyB';
+                if (e.code === openCode || e.code === 'Escape') return; // handled by mod-engine toggle
                 const k = e.key.toLowerCase();
-                if (k === 'b' || k === 'escape') return; // handled by mod-engine toggle
                 e.stopImmediatePropagation();
                 if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k)) e.preventDefault();
                 this.keysDown[k] = true;
                 if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); this.undo(); return; }
                 if ((e.ctrlKey || e.metaKey) && k === 'y') { e.preventDefault(); this.redo(); return; }
-                if (k === 'r') { this.rotatePart('y'); if (window.CC_MOD_UI) CC_MOD_UI.refreshBuilderToolbar(); }
-                else if (k === 't') { this.rotatePart('x'); if (window.CC_MOD_UI) CC_MOD_UI.refreshBuilderToolbar(); }
-                else if (k === 'y') { this.rotatePart('z'); if (window.CC_MOD_UI) CC_MOD_UI.refreshBuilderToolbar(); }
-                else if (k === 'm') { this.toggleMirror(); if (window.CC_MOD_UI) CC_MOD_UI.refreshBuilderToolbar(); }
-                else if (k === '1') { this.setTool('place'); if (window.CC_MOD_UI) CC_MOD_UI.refreshBuilderToolbar(); }
-                else if (k === '2' || k === 'x') { this.setTool('delete'); if (window.CC_MOD_UI) CC_MOD_UI.refreshBuilderToolbar(); }
-                else if (k === '3') { this.setTool('paint'); if (window.CC_MOD_UI) CC_MOD_UI.refreshBuilderToolbar(); }
-                else if (k === '4') { this.setTool('orbit'); if (window.CC_MOD_UI) CC_MOD_UI.refreshBuilderToolbar(); }
-                else if (k === '5' || k === 'c') { this.setTool('config'); if (window.CC_MOD_UI) CC_MOD_UI.refreshBuilderToolbar(); }
+                const c = e.code;
+                if (c === (bKeys.rotYaw || 'KeyR')) { this.rotatePart('y'); if (window.CC_MOD_UI) CC_MOD_UI.refreshBuilderToolbar(); }
+                else if (c === (bKeys.rotPitch || 'KeyT')) { this.rotatePart('x'); if (window.CC_MOD_UI) CC_MOD_UI.refreshBuilderToolbar(); }
+                else if (c === (bKeys.rotRoll || 'KeyY')) { this.rotatePart('z'); if (window.CC_MOD_UI) CC_MOD_UI.refreshBuilderToolbar(); }
+                else if (c === (bKeys.mirror || 'KeyM')) { this.toggleMirror(); if (window.CC_MOD_UI) CC_MOD_UI.refreshBuilderToolbar(); }
+                else if (c === (bKeys.toolPlace || 'Digit1')) { this.setTool('place'); if (window.CC_MOD_UI) CC_MOD_UI.refreshBuilderToolbar(); }
+                else if (c === (bKeys.toolDelete || 'Digit2') || (!bKeys.toolDelete && k === 'x')) { this.setTool('delete'); if (window.CC_MOD_UI) CC_MOD_UI.refreshBuilderToolbar(); }
+                else if (c === (bKeys.toolPaint || 'Digit3')) { this.setTool('paint'); if (window.CC_MOD_UI) CC_MOD_UI.refreshBuilderToolbar(); }
+                else if (c === (bKeys.toolOrbit || 'Digit4')) { this.setTool('orbit'); if (window.CC_MOD_UI) CC_MOD_UI.refreshBuilderToolbar(); }
+                else if (c === (bKeys.toolConfig || 'Digit5')) { this.setTool('config'); if (window.CC_MOD_UI) CC_MOD_UI.refreshBuilderToolbar(); }
             }, true);
 
             window.addEventListener('keyup', e => {

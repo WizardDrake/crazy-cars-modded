@@ -876,6 +876,11 @@ html, body {
     gap: 14px;
     font-size: 13px;
 }
+.cc-keys-subgrid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    gap: 0 18px;
+}
 .cc-key-col {
     background: rgba(255, 255, 255, 0.05);
     border-radius: 12px;

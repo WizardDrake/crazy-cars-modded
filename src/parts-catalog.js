@@ -1376,6 +1376,16 @@
         }
 
         // Universal stats on every block
+        fields.push({
+            key: 'hidden',
+            label: '👁️ Visibility',
+            type: 'select',
+            def: false,
+            options: [
+                { value: false, label: 'Visible' },
+                { value: true, label: 'Hidden When Driving' }
+            ]
+        });
         add('hp', '🛡️ Durability (HP)', 10, 1500, 10, d.hp || 90);
         add('mass', '⚖️ Mass (t)', 0.1, 20, 0.1, d.mass || 1.0);
         return fields;

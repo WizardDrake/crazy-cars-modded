@@ -13,10 +13,46 @@
     'use strict';
 
     const ATTACH_SCALE = 0.56;
-    const KEYBINDS_STORAGE_KEY = 'cc_orig_mod_keybinds_v1';
-    const DEFAULT_KEYBINDS = [
-        { boost: 'ShiftLeft', fire: 'KeyF', jump: 'Space', pitchUp: 'KeyE', pitchDown: 'KeyQ', special: 'KeyG' },
-        { boost: 'ShiftRight', fire: 'KeyM', jump: 'Comma', pitchUp: 'KeyI', pitchDown: 'KeyK', special: 'KeyL' }
+    const KEYBINDS_STORAGE_KEY = 'cc_orig_mod_keybinds_v2';
+    const KEYBINDS_LEGACY_KEY = 'cc_orig_mod_keybinds_v1';
+    const DEFAULT_KEYBINDS = {
+        p1: {
+            forward: 'KeyW', backward: 'KeyS', left: 'KeyA', right: 'KeyD',
+            respawn: 'KeyR', horn: 'KeyH', garage: 'Escape',
+            boost: 'ShiftLeft', fire: 'KeyF', jump: 'Space',
+            pitchUp: 'KeyE', pitchDown: 'KeyQ', special: 'KeyG',
+            camLeft: 'KeyJ', camRight: 'KeyU', camReset: 'KeyC'
+        },
+        p2: {
+            forward: 'ArrowUp', backward: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight',
+            respawn: 'Enter', horn: 'KeyN',
+            boost: 'ShiftRight', fire: 'KeyM', jump: 'Comma',
+            pitchUp: 'KeyI', pitchDown: 'KeyK', special: 'KeyL'
+        },
+        builder: {
+            openBuilder: 'KeyB', hidePieces: 'KeyV',
+            toolPlace: 'Digit1', toolDelete: 'Digit2', toolPaint: 'Digit3',
+            toolOrbit: 'Digit4', toolConfig: 'Digit5',
+            rotYaw: 'KeyR', rotPitch: 'KeyT', rotRoll: 'KeyY', mirror: 'KeyM'
+        }
+    };
+
+    // Original PlayCanvas virtual key codes bridged from user's remapped P1/P2 keys!
+    const ORIG_KEY_BRIDGE = [
+        ['p1', 'forward', 87, 'KeyW'],       // pc.KEY_W
+        ['p1', 'backward', 83, 'KeyS'],      // pc.KEY_S
+        ['p1', 'left', 65, 'KeyA'],          // pc.KEY_A
+        ['p1', 'right', 68, 'KeyD'],         // pc.KEY_D
+        ['p1', 'respawn', 82, 'KeyR'],       // pc.KEY_R
+        ['p1', 'horn', 72, 'KeyH'],          // pc.KEY_H
+        ['p1', 'garage', 27, 'Escape'],      // pc.KEY_ESCAPE
+        ['p1', 'jump', 32, 'Space'],         // pc.KEY_SPACE
+        ['p2', 'forward', 38, 'ArrowUp'],    // pc.KEY_UP
+        ['p2', 'backward', 40, 'ArrowDown'], // pc.KEY_DOWN
+        ['p2', 'left', 37, 'ArrowLeft'],     // pc.KEY_LEFT
+        ['p2', 'right', 39, 'ArrowRight'],   // pc.KEY_RIGHT
+        ['p2', 'respawn', 13, 'Enter'],      // pc.KEY_ENTER
+        ['p2', 'horn', 78, 'KeyN']           // pc.KEY_N
     ];
 
     function formatKeyCode(code) {
@@ -27,6 +63,8 @@
             AltLeft: 'L-Alt', AltRight: 'R-Alt',
             MetaLeft: 'L-Cmd', MetaRight: 'R-Cmd',
             Space: 'Space', Enter: 'Enter', Tab: 'Tab', Backspace: 'Bksp', CapsLock: 'Caps',
+            Escape: 'Esc', Delete: 'Del', Insert: 'Ins', Home: 'Home', End: 'End',
+            PageUp: 'PgUp', PageDown: 'PgDn',
             ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→',
             Slash: '/', Period: '.', Comma: ',', Semicolon: ';', Quote: "'",
             BracketLeft: '[', BracketRight: ']', Backslash: '\\', Backquote: '`',
@@ -50,10 +88,12 @@
             // Mod gameplay toggles
             this.naturalDestruction = true;
             this.pvpMode = false;
+            this.hidePieces = false;
             this.pvpScores = [0, 0];
 
-            // Mappable Player 1 & Player 2 Engine / Mod Keybinds (persisted in localStorage)
+            // Mappable Keybinds for ALL keys (P1, P2, Original Game & Builder — persisted in localStorage)
             this.keybinds = this._loadKeybinds();
+            this._keyboardHooked = false;
 
             // Sandbox Hacks!
             this.hacks = {
@@ -132,6 +172,7 @@
                     switchBuilderPlayer: idx => this.switchBuilderPlayer(idx),
                     toggleDestruction: () => this.toggleDestruction(),
                     togglePvp: () => this.togglePvp(),
+                    toggleHidePieces: () => this.toggleHidePieces(),
                     toggleSplitScreen: () => this.toggleSplitScreen(),
                     repairAll: () => this.repairAll(),
                     resetCamera: () => this.resetDrivingCamera()
@@ -140,10 +181,79 @@
 
             this._hookFollowCamera();
             this._hookDeathTrigger();
+            this._hookOriginalKeyboard();
             this._bindDrivingCameraControls();
             this._bindKeys();
             this._suppressPopups();
             app.on('update', dt => this._update(dt));
+        }
+
+        // ==================== FULL ORIGINAL KEYBOARD REMAPPING BRIDGE ====================
+        _hookOriginalKeyboard() {
+            if (this._keyboardHooked) return;
+            const kb = this.app && this.app.keyboard;
+            if (!kb || !kb._handleKeyDown || !kb._handleKeyUp) return;
+            this._keyboardHooked = true;
+
+            const self = this;
+            const origDown = kb._handleKeyDown.bind(kb);
+            const origUp = kb._handleKeyUp.bind(kb);
+
+            const makeSynthEvent = (origEv, virtKeyCode) => ({
+                keyCode: virtKeyCode,
+                charCode: 0,
+                which: virtKeyCode,
+                target: origEv.target,
+                code: origEv.code,
+                key: origEv.key,
+                shiftKey: origEv.shiftKey,
+                ctrlKey: origEv.ctrlKey,
+                altKey: origEv.altKey,
+                metaKey: origEv.metaKey,
+                preventDefault: () => origEv.preventDefault(),
+                stopPropagation: () => origEv.stopPropagation()
+            });
+
+            const translate = (origEv, fn) => {
+                if (window.CC_KEY_CAPTURE_ACTIVE || self.builderOpen) return;
+                if (origEv && origEv.target && (origEv.target.tagName === 'INPUT' || origEv.target.tagName === 'TEXTAREA')) return;
+                const code = origEv && origEv.code;
+                if (!code) { fn(origEv); return; }
+
+                // 1. Collect all original PlayCanvas virtual keys whose CURRENT remapped binding matches `code`
+                const mappedTargets = [];
+                let isMovedDefault = false;
+                for (let i = 0; i < ORIG_KEY_BRIDGE.length; i++) {
+                    const [group, action, virtCode, defCode] = ORIG_KEY_BRIDGE[i];
+                    const curCode = self.keybinds[group] && self.keybinds[group][action];
+                    if (curCode === code) {
+                        if (!mappedTargets.includes(virtCode)) mappedTargets.push(virtCode);
+                    } else if (defCode === code) {
+                        isMovedDefault = true;
+                    }
+                }
+
+                if (mappedTargets.length > 0) {
+                    for (const vc of mappedTargets) {
+                        fn(makeSynthEvent(origEv, vc));
+                    }
+                    return;
+                }
+                // 2. If user remapped away from this default key, swallow the old default so it doesn't ghost-trigger!
+                if (isMovedDefault) return;
+
+                // 3. Pass all other keys through untouched
+                fn(origEv);
+            };
+
+            // Re-attach wrapped handlers onto kb._element so browser listeners invoke our translator!
+            const elem = kb._element;
+            if (elem) kb.detach();
+            kb._handleKeyDown = ev => translate(ev, origDown);
+            kb._handleKeyUp = ev => translate(ev, origUp);
+            kb._keyDownHandler = kb._handleKeyDown;
+            kb._keyUpHandler = kb._handleKeyUp;
+            if (elem) kb.attach(elem);
         }
 
         // ==================== GOD MODE & BOAT WATER IMMUNITY ====================
@@ -543,6 +653,7 @@
                     hp: effDef.hp || 90,
                     maxHp: effDef.hp || 90,
                     vis,
+                    renders: vis.findComponents('render'),
                     fireTimer: Math.random() * 0.1,
                     toggledOn: false,
                     _prevKeyDown: false,
@@ -551,9 +662,30 @@
             }
 
             this._syncStockVisibilityAndParts(st);
+            this._applyPieceVisibility(st);
             st.initialCount = Math.max(1, st.blocks.length + (cfg.mode === 'attach' ? Math.max(1, st.stockParts.length) : 0));
             this._recalcStats(st);
             st.damageCooldown = 0.6;
+        }
+
+        _applyPieceVisibility(st) {
+            if (!st || !st.blocks) return;
+            for (const b of st.blocks) {
+                if (!b.vis || b.vis._destroyed) continue;
+                const hide = b.broken || this.hidePieces || !!(b.def && b.def.hidden);
+                const rcs = b.renders || b.vis.findComponents('render');
+                for (const rc of rcs) rc.enabled = !hide;
+                if (hide && b.vis._animParts && b.vis._animParts.flames) {
+                    for (const f of b.vis._animParts.flames) f.enabled = false;
+                }
+            }
+        }
+
+        toggleHidePieces() {
+            this.hidePieces = !this.hidePieces;
+            for (const st of this.orderedVehicles) this._applyPieceVisibility(st);
+            if (window.CC_MOD_UI) CC_MOD_UI.syncToggles();
+            CC_AUDIO.playClick(this.hidePieces ? 480 : 720);
         }
 
         _recalcStats(st) {
@@ -873,23 +1005,25 @@
                 st.veh.speedLimits.y = 2600;
             }
 
-            // Read player inputs using mappable P1/P2 keybinds (non-conflicting with original Crazy Cars!)
+            // Read player inputs using mappable P1/P2 keybinds (ALL keys remappable!)
             const k = this.keys;
             const is2P = this.orderedVehicles.length >= 2;
-            const kb = this.keybinds[st.playerIndex] || DEFAULT_KEYBINDS[st.playerIndex] || DEFAULT_KEYBINDS[0];
-            const defKb = DEFAULT_KEYBINDS[st.playerIndex] || DEFAULT_KEYBINDS[0];
+            const pKey = st.playerIndex === 0 ? 'p1' : 'p2';
+            const kb = this.keybinds[pKey] || DEFAULT_KEYBINDS[pKey];
+            const defKb = DEFAULT_KEYBINDS[pKey];
+            const p2Kb = this.keybinds.p2 || DEFAULT_KEYBINDS.p2;
             let throttle = 0, steer = 0, boost = false, fire = false, pitch = 0, jump = false, special = false;
             if (st.playerIndex === 0) {
-                throttle = (k['KeyW'] || (!is2P && k['ArrowUp']) ? 1 : 0) - (k['KeyS'] || (!is2P && k['ArrowDown']) ? 1 : 0);
-                steer = (k['KeyD'] || (!is2P && k['ArrowRight']) ? 1 : 0) - (k['KeyA'] || (!is2P && k['ArrowLeft']) ? 1 : 0);
-                boost = !!(k[kb.boost] || (!is2P && kb.boost === defKb.boost && k['ShiftRight']));
-                fire = !!(k[kb.fire] || (!is2P && kb.fire === defKb.fire && k['KeyM']));
+                throttle = (k[kb.forward] || (!is2P && k[p2Kb.forward]) ? 1 : 0) - (k[kb.backward] || (!is2P && k[p2Kb.backward]) ? 1 : 0);
+                steer = (k[kb.right] || (!is2P && k[p2Kb.right]) ? 1 : 0) - (k[kb.left] || (!is2P && k[p2Kb.left]) ? 1 : 0);
+                boost = !!(k[kb.boost] || (!is2P && kb.boost === defKb.boost && k[p2Kb.boost]));
+                fire = !!(k[kb.fire] || (!is2P && kb.fire === defKb.fire && k[p2Kb.fire]));
                 pitch = (k[kb.pitchUp] ? 1 : 0) - (k[kb.pitchDown] ? 1 : 0);
                 jump = !!k[kb.jump];
                 special = !!k[kb.special];
             } else {
-                throttle = (k['ArrowUp'] ? 1 : 0) - (k['ArrowDown'] ? 1 : 0);
-                steer = (k['ArrowRight'] ? 1 : 0) - (k['ArrowLeft'] ? 1 : 0);
+                throttle = (k[kb.forward] ? 1 : 0) - (k[kb.backward] ? 1 : 0);
+                steer = (k[kb.right] ? 1 : 0) - (k[kb.left] ? 1 : 0);
                 boost = !!(k[kb.boost] || (kb.boost === defKb.boost && k['Slash']));
                 fire = !!(k[kb.fire] || (kb.fire === defKb.fire && (k['Period'] || k['ControlRight'])));
                 pitch = ((k[kb.pitchUp] || (kb.pitchUp === defKb.pitchUp && k['BracketRight'])) ? 1 : 0)
@@ -1061,10 +1195,11 @@
                         on = (st.inWater || pos.y < waterY + 2.2) && Math.abs(throttle) > 0.05; mult = throttle;
                     }
 
+                    const pieceHidden = this.hidePieces || !!d.hidden;
                     if (b.vis._animParts && b.vis._animParts.flames.length) {
                         for (const f of b.vis._animParts.flames) {
-                            f.enabled = on;
-                            if (on) f.setLocalScale(f.getLocalScale().x, (0.85 + Math.random() * 0.45) * 1.4, f.getLocalScale().z);
+                            f.enabled = on && !pieceHidden;
+                            if (on && !pieceHidden) f.setLocalScale(f.getLocalScale().x, (0.85 + Math.random() * 0.45) * 1.4, f.getLocalScale().z);
                         }
                     }
 
@@ -1196,10 +1331,17 @@
             const base = JSON.parse(JSON.stringify(DEFAULT_KEYBINDS));
             try {
                 const raw = JSON.parse(localStorage.getItem(KEYBINDS_STORAGE_KEY) || 'null');
-                if (Array.isArray(raw)) {
-                    for (let i = 0; i < 2; i++) {
-                        if (raw[i] && typeof raw[i] === 'object') Object.assign(base[i], raw[i]);
+                if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+                    for (const grp of ['p1', 'p2', 'builder']) {
+                        if (raw[grp] && typeof raw[grp] === 'object') Object.assign(base[grp], raw[grp]);
                     }
+                    return base;
+                }
+                // Migrate legacy v1 P1/P2 array binds cleanly
+                const leg = JSON.parse(localStorage.getItem(KEYBINDS_LEGACY_KEY) || 'null');
+                if (Array.isArray(leg)) {
+                    if (leg[0]) Object.assign(base.p1, leg[0]);
+                    if (leg[1]) Object.assign(base.p2, leg[1]);
                 }
             } catch (e) {}
             return base;
@@ -1209,16 +1351,20 @@
             try { localStorage.setItem(KEYBINDS_STORAGE_KEY, JSON.stringify(this.keybinds)); } catch (e) {}
         }
 
-        setKeybind(playerIdx, action, code) {
-            if (!this.keybinds[playerIdx] || !code) return;
-            this.keybinds[playerIdx][action] = code;
+        setKeybind(group, action, code) {
+            if (!this.keybinds[group] || !code) return;
+            this.keybinds[group][action] = code;
             this._saveKeybinds();
+            this.keys = {};
+            try { if (this.app && this.app.keyboard && this.app.keyboard._handleWindowBlur) this.app.keyboard._handleWindowBlur(); } catch (e) {}
             if (window.CC_MOD_UI && CC_MOD_UI.syncKeyHints) CC_MOD_UI.syncKeyHints();
         }
 
         resetKeybinds() {
             this.keybinds = JSON.parse(JSON.stringify(DEFAULT_KEYBINDS));
             this._saveKeybinds();
+            this.keys = {};
+            try { if (this.app && this.app.keyboard && this.app.keyboard._handleWindowBlur) this.app.keyboard._handleWindowBlur(); } catch (e) {}
             if (window.CC_MOD_UI && CC_MOD_UI.syncKeyHints) CC_MOD_UI.syncKeyHints();
         }
 
@@ -1484,7 +1630,7 @@
                 this.keys[e.code] = true;
                 if (e.repeat) return;
 
-                if (e.code === 'KeyB') {
+                if (e.code === (this.keybinds.builder.openBuilder || 'KeyB')) {
                     e.preventDefault();
                     e.stopImmediatePropagation();
                     if (this.builderOpen) this.closeBuilderAndApply();
@@ -1497,11 +1643,12 @@
                     this.closeBuilderAndApply();
                     return;
                 }
-                if (e.code === 'KeyC' && !this.builderOpen) {
-                    const p1b = this.keybinds[0] || {};
-                    const isMappedC = Object.values(p1b).includes('KeyC')
-                        || this.orderedVehicles.some(st => st.blocks.some(b => b.def && b.def.customKey === 'KeyC'));
-                    if (!isMappedC) this.resetDrivingCamera();
+                if (!this.builderOpen && e.code === (this.keybinds.builder.hidePieces || 'KeyV')) {
+                    this.toggleHidePieces();
+                    return;
+                }
+                if (!this.builderOpen && e.code === (this.keybinds.p1.camReset || 'KeyC')) {
+                    this.resetDrivingCamera();
                     return;
                 }
             }, true);
@@ -1530,6 +1677,7 @@
 
             if (!this._followHooked) this._hookFollowCamera();
             if (!this._deathTriggerHooked) this._hookDeathTrigger();
+            if (!this._keyboardHooked) this._hookOriginalKeyboard();
 
             // Periodically suppress original ad promos, focus-pause overlays & tutorial popups!
             this._popupTimer -= dt;
@@ -1540,10 +1688,11 @@
                 if (this.hacks.godMode) this._syncDeathTriggerEntities();
             }
 
-            // Keyboard driving camera rotation (J/U = orbit left/right, Numpad4/6/8/2 = orbit, C = reset!)
+            // Keyboard driving camera rotation (remappable camLeft/camRight + Numpad4/6/8/2!)
             const k = this.keys;
-            if (k['KeyJ'] || k['Numpad4']) { this.camOrbit[0].active = true; this.camOrbit[0].yaw += 110 * dt; }
-            if (k['KeyU'] || k['Numpad6']) { this.camOrbit[0].active = true; this.camOrbit[0].yaw -= 110 * dt; }
+            const p1kb = this.keybinds.p1;
+            if (k[p1kb.camLeft] || k['Numpad4']) { this.camOrbit[0].active = true; this.camOrbit[0].yaw += 110 * dt; }
+            if (k[p1kb.camRight] || k['Numpad6']) { this.camOrbit[0].active = true; this.camOrbit[0].yaw -= 110 * dt; }
             if (k['Numpad8']) { this.camOrbit[0].active = true; this.camOrbit[0].pitch = pc.math.clamp(this.camOrbit[0].pitch + 70 * dt, -12, 78); }
             if (k['Numpad2']) { this.camOrbit[0].active = true; this.camOrbit[0].pitch = pc.math.clamp(this.camOrbit[0].pitch - 70 * dt, -12, 78); }
 
